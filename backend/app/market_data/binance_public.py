@@ -1,6 +1,9 @@
 """Binance PUBLIC market-data adapter for Spot and USDT-M Futures.
 
 Uses only unauthenticated endpoints. NEVER places orders. NEVER requires API keys.
+
+Spot traffic prefers https://data-api.binance.vision which is not geo-blocked
+(api.binance.com returns HTTP 451 from many cloud regions including Vercel).
 """
 
 from __future__ import annotations
@@ -20,7 +23,16 @@ logger = logging.getLogger("groktrade.binance")
 
 MarketType = Literal["spot", "futures"]
 
-SPOT_BASE = "https://api.binance.com"
+# data-api.binance.vision is the public market-data mirror and is reachable from
+# restricted regions where api.binance.com returns HTTP 451.
+SPOT_BASE = "https://data-api.binance.vision"
+SPOT_FALLBACKS = (
+    "https://data-api.binance.vision",
+    "https://api.binance.com",
+    "https://api1.binance.com",
+    "https://api2.binance.com",
+    "https://api3.binance.com",
+)
 FUTURES_BASE = "https://fapi.binance.com"
 
 VALID_INTERVALS = {
@@ -43,25 +55,33 @@ def to_binance_symbol(symbol: str) -> str:
 
 class BinancePublicClient:
     def __init__(self) -> None:
-        self.spot_base = (settings.binance_api_base or SPOT_BASE).rstrip("/")
+        configured = (settings.binance_api_base or "").rstrip("/")
+        # Prefer unrestricted public data host unless user explicitly set another base
+        if not configured or configured in ("https://api.binance.com", "http://api.binance.com"):
+            self.spot_base = SPOT_BASE
+        else:
+            self.spot_base = configured
         self.futures_base = getattr(settings, "binance_futures_base", FUTURES_BASE).rstrip("/")
         self._exchange_cache: dict[str, dict[str, Any]] = {}
         self._cache_ttl = 600
         self._lock = asyncio.Lock()
+        self._spot_working_base: str | None = None
 
     def _base(self, market: MarketType) -> str:
-        return self.futures_base if market == "futures" else self.spot_base
+        if market == "futures":
+            return self.futures_base
+        return self._spot_working_base or self.spot_base
 
     def _headers(self) -> dict[str, str]:
         return {"Accept": "application/json", "User-Agent": "GrokTradeAI/2.0 (public-market-data)"}
 
-    @retry(
-        retry=retry_if_exception_type((httpx.HTTPError, httpx.TimeoutException)),
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=1, max=10),
-        reraise=True,
-    )
-    async def _get(self, base: str, path: str, params: dict[str, Any] | None = None) -> Any:
+    def _is_geo_block(self, status: int, body: str) -> bool:
+        if status == 451:
+            return True
+        lower = (body or "").lower()
+        return "restricted location" in lower or "eligibility" in lower
+
+    async def _get_once(self, base: str, path: str, params: dict[str, Any] | None = None) -> Any:
         timeout = httpx.Timeout(25.0, connect=10.0)
         url = f"{base}{path}"
         async with httpx.AsyncClient(timeout=timeout, headers=self._headers()) as client:
@@ -70,10 +90,64 @@ class BinancePublicClient:
                 raise MarketDataError("Binance rate limit (429)")
             if response.status_code == 418:
                 raise MarketDataError("Binance IP ban (418) — back off")
+            if self._is_geo_block(response.status_code, response.text):
+                raise MarketDataError(
+                    f"Binance HTTP {response.status_code}: restricted location (geo-block)"
+                )
             if response.status_code >= 400:
                 detail = response.text[:300]
                 raise MarketDataError(f"Binance HTTP {response.status_code}: {detail}")
             return response.json()
+
+    @retry(
+        retry=retry_if_exception_type((httpx.HTTPError, httpx.TimeoutException)),
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        reraise=True,
+    )
+    async def _get(self, base: str, path: str, params: dict[str, Any] | None = None) -> Any:
+        """GET with automatic fallback across spot hosts when geo-blocked."""
+        # Futures: single host (no public unrestricted mirror for fapi)
+        if base == self.futures_base or "/fapi/" in path:
+            return await self._get_once(base, path, params)
+
+        # Spot: try working base first, then fallbacks
+        candidates: list[str] = []
+        if self._spot_working_base:
+            candidates.append(self._spot_working_base)
+        if base not in candidates:
+            candidates.append(base)
+        for host in SPOT_FALLBACKS:
+            if host not in candidates:
+                candidates.append(host)
+
+        last_error: Exception | None = None
+        for host in candidates:
+            try:
+                data = await self._get_once(host, path, params)
+                if host != self.spot_base:
+                    logger.info("Binance spot switched to %s", host)
+                self._spot_working_base = host
+                self.spot_base = host
+                return data
+            except MarketDataError as exc:
+                last_error = exc
+                msg = str(exc).lower()
+                if "restricted location" in msg or "geo-block" in msg or "451" in msg:
+                    logger.warning("Binance host %s geo-blocked, trying next", host)
+                    continue
+                raise
+            except (httpx.HTTPError, httpx.TimeoutException) as exc:
+                last_error = exc
+                logger.warning("Binance host %s failed: %s", host, exc)
+                continue
+
+        if last_error:
+            raise MarketDataError(
+                f"Binance unreachable from this region (tried {len(candidates)} hosts). "
+                f"Last error: {last_error}"
+            ) from last_error
+        raise MarketDataError("Binance unreachable")
 
     async def ping(self, market: MarketType = "spot") -> bool:
         try:
