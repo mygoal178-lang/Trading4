@@ -98,10 +98,13 @@ async def get_candles_multi(
     symbol: str = Query(...),
     intervals: str = Query("15m,1h,4h,1d", description="Comma-separated Binance intervals"),
     limit: int = Query(100, ge=10, le=500),
+    market: str = Query("spot", description="spot or futures"),
 ):
     """Fetch several timeframes at once for multi-TF research."""
     if not settings.binance_enabled:
         raise HTTPException(status_code=503, detail="Binance public adapter disabled")
+    if market not in ("spot", "futures"):
+        raise HTTPException(status_code=400, detail="market must be spot or futures")
     out = {}
     errors = {}
     for part in intervals.split(","):
@@ -123,6 +126,7 @@ async def get_candles_multi(
             errors[iv] = str(exc)
     return {
         "symbol": to_binance_symbol(symbol),
+        "market": market,
         "timeframes": out,
         "errors": errors or None,
         "provider": "binance_public",
@@ -162,7 +166,7 @@ async def get_ticker(
     except MarketDataError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=str(exc)) from exp
 
 
 @router.get("/exchange-info")
@@ -198,4 +202,4 @@ async def exchange_info(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=str(exc)) from exp
