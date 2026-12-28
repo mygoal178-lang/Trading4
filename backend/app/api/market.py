@@ -18,7 +18,7 @@ async def get_assets():
             snap = await market_data_service.snapshot()
         except MarketDataError as exc:
             if snap["count"] == 0:
-                raise HTTPException(status_code=503, detail=str(exc)) from exc
+                raise HTTPException(status_code=503, detail=str(exc)) from exp
             snap = await market_data_service.snapshot()
     return snap
 
@@ -87,10 +87,10 @@ async def get_candles(
             "provider": "binance_public",
             "trading": False,
         }
-    except MarketDataError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except MarketDataError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    except Exception as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
 
 
 @router.get("/candles/multi")
@@ -122,8 +122,8 @@ async def get_candles_multi(
                 ),
                 "candles": candles,
             }
-        except Exception as exc:
-            errors[iv] = str(exc)
+        except Exception as err:
+            errors[iv] = str(err)
     return {
         "symbol": to_binance_symbol(symbol),
         "market": market,
@@ -146,10 +146,10 @@ async def get_depth(
         raise HTTPException(status_code=400, detail="market must be spot or futures")
     try:
         return await binance_public.get_depth(symbol, limit=limit, market=market)  # type: ignore[arg-type]
-    except MarketDataError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exp
-    except Exception as exp:
-        raise HTTPException(status_code=502, detail=str(exc)) from exp
+    except MarketDataError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    except Exception as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
 
 
 @router.get("/ticker")
@@ -163,10 +163,10 @@ async def get_ticker(
         raise HTTPException(status_code=400, detail="market must be spot or futures")
     try:
         return await binance_public.get_ticker_24h(symbol, market=market)  # type: ignore[arg-type]
-    except MarketDataError as exp:
-        raise HTTPException(status_code=400, detail=str(exc)) from exp
-    except Exception as exp:
-        raise HTTPException(status_code=502, detail=str(exc)) from exp
+    except MarketDataError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    except Exception as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
 
 
 @router.get("/exchange-info")
@@ -201,5 +201,5 @@ async def exchange_info(
         }
     except HTTPException:
         raise
-    except Exception as exp:
-        raise HTTPException(status_code=502, detail=str(exc)) from exp
+    except Exception as err:
+        raise HTTPException(status_code=502, detail=str(err)) from err
