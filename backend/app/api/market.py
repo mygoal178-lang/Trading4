@@ -88,9 +88,9 @@ async def get_candles(
             "trading": False,
         }
     except MarketDataError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exp
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=str(e)) from e
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.get("/candles/multi")
@@ -146,7 +146,7 @@ async def get_depth(
         raise HTTPException(status_code=400, detail="market must be spot or futures")
     try:
         return await binance_public.get_depth(symbol, limit=limit, market=market)  # type: ignore[arg-type]
-    except MarketDataError as exp:
+    except MarketDataError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exp
     except Exception as exp:
         raise HTTPException(status_code=502, detail=str(exc)) from exp
