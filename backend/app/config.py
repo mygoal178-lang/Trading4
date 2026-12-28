@@ -8,8 +8,9 @@ class Settings(BaseSettings):
     top_asset_count: int = 50
     stale_data_seconds: int = 180
 
-    # Binance public only (no keys)
-    binance_api_base: str = "https://api.binance.com"
+    # Binance public only (no keys).
+    # data-api.binance.vision is reachable from regions where api.binance.com returns HTTP 451.
+    binance_api_base: str = "https://data-api.binance.vision"
     binance_futures_base: str = "https://fapi.binance.com"
     binance_enabled: bool = True
 
