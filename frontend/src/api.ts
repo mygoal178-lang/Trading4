@@ -194,7 +194,7 @@ export async function fetchCandles(
   symbol: string,
   interval = "1h",
   limit = 200,
-  market: "spot" | "futures" = "spot"
+  market: "spot" | "futures" | "forex" = "spot"
 ): Promise<{ symbol: string; interval: string; market: string; candles: Candle[] }> {
   const qs = new URLSearchParams({ symbol, interval, limit: String(limit), market });
   const response = await fetch(`${API_BASE}/api/market/candles?${qs}`);
@@ -204,7 +204,7 @@ export async function fetchCandles(
 
 export async function fetchScannerAnalyze(
   symbol: string,
-  market: "spot" | "futures" = "spot",
+  market: "spot" | "futures" | "forex" = "spot",
   interval = "1h",
   force = false
 ): Promise<ScannerResult> {
@@ -218,7 +218,7 @@ export async function fetchScannerAnalyze(
 }
 
 export async function fetchRankings(
-  market: "spot" | "futures" = "spot",
+  market: "spot" | "futures" | "forex" = "spot",
   interval = "1h"
 ): Promise<RankingsResponse> {
   const qs = new URLSearchParams({ market, interval });
@@ -228,7 +228,7 @@ export async function fetchRankings(
 }
 
 export async function runScan(
-  market: "spot" | "futures" = "spot",
+  market: "spot" | "futures" | "forex" = "spot",
   interval = "1h",
   maxPairs = 200
 ): Promise<RankingsResponse> {
@@ -238,10 +238,21 @@ export async function runScan(
   return response.json();
 }
 
-export type BinancePair = { symbol: string; base_asset: string; quote_asset: string; market: string; status: string };
-export async function fetchBinancePairs(market: "spot" | "futures", search = "", page = 1, pageSize = 200): Promise<{ total: number; pairs: BinancePair[] }> {
+export type BinancePair = { symbol: string; base_asset: string; quote_asset: string; market: string; status: string; name?: string };
+export async function fetchBinancePairs(
+  market: "spot" | "futures" | "forex",
+  search = "",
+  page = 1,
+  pageSize = 200
+): Promise<{ total: number; pairs: BinancePair[] }> {
   const qs = new URLSearchParams({ market, search, page: String(page), page_size: String(pageSize) });
   const response = await fetch(`${API_BASE}/api/scanner/pairs?${qs}`);
-  if (!response.ok) throw new Error(`Binance pairs API ${response.status}`);
+  if (!response.ok) throw new Error(`Pairs API ${response.status}`);
+  return response.json();
+}
+
+export async function fetchForexPairs(): Promise<{ pairs: BinancePair[]; count: number }> {
+  const response = await fetch(`${API_BASE}/api/market/forex/pairs`);
+  if (!response.ok) throw new Error(`Forex pairs ${response.status}`);
   return response.json();
 }
