@@ -40,15 +40,38 @@ async def list_pairs(
             "page": page,
             "page_size": page_size,
             "pairs": symbols[start : start + page_size],
-            "provider": "yahoo_finance",
+            "provider": "yahoo_finance_or_fcs",
         }
     if not settings.binance_enabled:
         raise HTTPException(503, "Binance disabled")
     try:
-        info = await binance_public.get_exchange_info(market)  # type: ignore[arg-type]
+        # Prefer ticker-derived list (lighter than full exchangeInfo ~18MB)
+        tickers = await binance_public.get_ticker_24h(None, market="spot" if market == "futures" else market)  # type: ignore[arg-type]
+        if not isinstance(tickers, list):
+            raise MarketDataError("Unexpected ticker response")
+        symbols = []
+        for t in tickers:
+            sym = t.get("symbol")
+            if not sym or not str(sym).endswith("USDT"):
+                continue
+            base = str(sym)[:-4]
+            symbols.append({
+                "symbol": sym,
+                "base_asset": base,
+                "quote_asset": "USDT",
+                "market": market,
+                "status": "TRADING",
+                "quote_volume": t.get("quote_volume"),
+                "price_change_pct": t.get("price_change_pct"),
+            })
+        symbols.sort(key=lambda s: float(s.get("quote_volume") or 0), reverse=True)
     except Exception as exc:
-        raise HTTPException(502, str(exc)) from exc
-    symbols = info.get("symbols") or []
+        # Fallback to exchangeInfo
+        try:
+            info = await binance_public.get_exchange_info(market)  # type: ignore[arg-type]
+            symbols = info.get("symbols") or []
+        except Exception as exc2:
+            raise HTTPException(502, f"Binance pairs unavailable: {exc2}") from exp
     if search:
         q = search.strip().upper()
         symbols = [s for s in symbols if q in (s.get("symbol") or "") or q in (s.get("base_asset") or "")]
@@ -86,7 +109,7 @@ async def analyze(
 async def run_scan(
     market: str = Query("spot"),
     interval: str = Query("1h"),
-    max_pairs: int = Query(30, ge=5, le=40),
+    max_pairs: int = Query(20, ge=5, le=30),
     min_quote_volume: float = Query(1_000_000, ge=0),
 ):
     if market not in ("spot", "futures", "forex"):
@@ -94,10 +117,14 @@ async def run_scan(
     if market != "forex" and not settings.binance_enabled:
         raise HTTPException(503, "Binance disabled")
     try:
-        return await scanner_engine.scan_universe(
+        result = await scanner_engine.scan_universe(
             market=market,  # type: ignore[arg-type]
             interval=interval, max_pairs=max_pairs, min_quote_volume=min_quote_volume,
         )
+        if result.get("status") == "error":
+            # Still return body so frontend can show message; use 200 with status field
+            return result
+        return result
     except Exception as e:
         raise HTTPException(502, str(e)) from e
 
@@ -107,13 +134,13 @@ async def rankings(market: str = Query("spot"), interval: str = Query("1h")):
     if market not in ("spot", "futures", "forex"):
         raise HTTPException(400, "market must be spot, futures, or forex")
     last = scanner_engine.last_rankings()
-    if last.get("status") == "ok" and last.get("market") == market and last.get("interval") == interval:
+    if last.get("status") in ("ok", "degraded", "busy") and last.get("market") == market and last.get("interval") == interval:
         return last
     try:
         return await scanner_engine.scan_universe(
             market=market,  # type: ignore[arg-type]
             interval=interval,
-            max_pairs=min(30, settings.scanner_max_pairs) if market != "forex" else 16,
+            max_pairs=min(20, settings.scanner_max_pairs) if market != "forex" else 16,
             min_quote_volume=2_000_000,
         )
     except Exception as e:
