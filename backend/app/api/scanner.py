@@ -71,7 +71,7 @@ async def list_pairs(
             info = await binance_public.get_exchange_info(market)  # type: ignore[arg-type]
             symbols = info.get("symbols") or []
         except Exception as exc2:
-            raise HTTPException(502, f"Binance pairs unavailable: {exc2}") from exp
+            raise HTTPException(502, f"Binance pairs unavailable: {exc2}") from exc2
     if search:
         q = search.strip().upper()
         symbols = [s for s in symbols if q in (s.get("symbol") or "") or q in (s.get("base_asset") or "")]
