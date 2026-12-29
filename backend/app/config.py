@@ -14,6 +14,14 @@ class Settings(BaseSettings):
     binance_futures_base: str = "https://fapi.binance.com"
     binance_enabled: bool = True
 
+    # FCS API (forex / multi-market REST + WebSocket)
+    # WebSocket key is separate from REST on some plans; both can use the same value if your account allows it.
+    fcs_api_key: str = "22pYxPL3fyfM4eT8hi1ITDgtafGga"
+    fcs_ws_key: str = "22pYxPL3fyfM4eT8hi1ITDgtafGga"
+    fcs_rest_base: str = "https://api-v4.fcsapi.com"
+    fcs_ws_url: str = "wss://ws-v4.fcsapi.com/ws"
+    fcs_enabled: bool = True
+
     # Scanner
     scanner_max_pairs: int = 200  # cap concurrent analysis for rate limits
     scanner_cache_ttl_seconds: int = 120

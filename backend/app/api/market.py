@@ -84,7 +84,7 @@ async def get_candles(
                 "market": "forex",
                 "count": len(candles),
                 "candles": candles,
-                "provider": "yahoo_finance",
+                "provider": "fcs_api",
                 "trading": False,
             }
         if not settings.binance_enabled:
@@ -147,7 +147,7 @@ async def get_candles_multi(
         "market": market,
         "timeframes": out,
         "errors": errors or None,
-        "provider": "yahoo_finance" if market == "forex" else "binance_public",
+        "provider": "fcs_api" if market == "forex" else "binance_public",
         "trading": False,
     }
 
@@ -232,12 +232,31 @@ async def exchange_info(
 
 @router.get("/forex/pairs")
 async def list_forex_pairs():
-    """Static list of supported major/cross FX pairs (Yahoo Finance public data)."""
+    """Static list of supported major/cross FX pairs (FCS API)."""
     return {
         "market": "forex",
         "pairs": forex_public.list_pairs(),
         "count": len(forex_public.list_pairs()),
-        "provider": "yahoo_finance",
+        "provider": "fcs_api",
+        "ws_url": settings.fcs_ws_url if settings.fcs_enabled else None,
         "trading": False,
-        "note": "Research only. Candles via Yahoo Finance public chart API. No live orders.",
+        "note": "Research only. Candles via FCS REST history. Live stream via FCS WebSocket (separate key/plan). No live orders.",
+    }
+
+
+@router.get("/fcs/config")
+async def fcs_public_config():
+    """Non-secret FCS connection hints for clients that use the WebSocket library."""
+    return {
+        "enabled": settings.fcs_enabled,
+        "ws_url": settings.fcs_ws_url,
+        "rest_base": settings.fcs_rest_base,
+        "provider": "fcs_api",
+        "note": "Use FCS_WS_KEY from env on the server only. Do not embed production keys in public frontend builds.",
+        "example_symbols": [
+            "FX:EURUSD",
+            "BINANCE:BTCUSDT",
+            "NASDAQ:AAPL",
+        ],
+        "example_timeframes": ["1", "5", "15", "30", "60", "1h", "4h", "1D"],
     }
