@@ -155,6 +155,7 @@ export type RankingsResponse = {
   high_volume: ScannerResult[];
   high_volatility: ScannerResult[];
   trending: ScannerResult[];
+  all?: ScannerResult[];
   disclaimer?: string;
   message?: string;
 };
@@ -230,7 +231,7 @@ export async function fetchRankings(
 export async function runScan(
   market: "spot" | "futures" | "forex" = "spot",
   interval = "1h",
-  maxPairs = 200
+  maxPairs = 30
 ): Promise<RankingsResponse> {
   const qs = new URLSearchParams({ market, interval, max_pairs: String(maxPairs) });
   const response = await fetch(`${API_BASE}/api/scanner/scan?${qs}`, { method: "POST" });
@@ -254,5 +255,15 @@ export async function fetchBinancePairs(
 export async function fetchForexPairs(): Promise<{ pairs: BinancePair[]; count: number }> {
   const response = await fetch(`${API_BASE}/api/market/forex/pairs`);
   if (!response.ok) throw new Error(`Forex pairs ${response.status}`);
+  return response.json();
+}
+
+export async function fetchTicker(
+  symbol: string,
+  market: "spot" | "futures" | "forex" = "spot"
+): Promise<{ symbol?: string; price?: number; lastPrice?: number; [k: string]: unknown }> {
+  const qs = new URLSearchParams({ symbol, market });
+  const response = await fetch(`${API_BASE}/api/market/ticker?${qs}`);
+  if (!response.ok) throw new Error(`Ticker API ${response.status}`);
   return response.json();
 }

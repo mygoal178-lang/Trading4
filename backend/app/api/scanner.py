@@ -47,7 +47,7 @@ async def list_pairs(
     try:
         info = await binance_public.get_exchange_info(market)  # type: ignore[arg-type]
     except Exception as exc:
-        raise HTTPException(502, str(exc)) from exc
+        raise HTTPException(502, str(exc)) from exp
     symbols = info.get("symbols") or []
     if search:
         q = search.strip().upper()
@@ -86,7 +86,7 @@ async def analyze(
 async def run_scan(
     market: str = Query("spot"),
     interval: str = Query("1h"),
-    max_pairs: int = Query(200, ge=10, le=200),
+    max_pairs: int = Query(30, ge=5, le=40),
     min_quote_volume: float = Query(1_000_000, ge=0),
 ):
     if market not in ("spot", "futures", "forex"):
@@ -113,7 +113,7 @@ async def rankings(market: str = Query("spot"), interval: str = Query("1h")):
         return await scanner_engine.scan_universe(
             market=market,  # type: ignore[arg-type]
             interval=interval,
-            max_pairs=min(60, settings.scanner_max_pairs) if market != "forex" else 20,
+            max_pairs=min(30, settings.scanner_max_pairs) if market != "forex" else 16,
             min_quote_volume=2_000_000,
         )
     except Exception as e:
