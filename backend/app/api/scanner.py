@@ -47,7 +47,7 @@ async def list_pairs(
     try:
         info = await binance_public.get_exchange_info(market)  # type: ignore[arg-type]
     except Exception as exc:
-        raise HTTPException(502, str(exc)) from exp
+        raise HTTPException(502, str(exc)) from exc
     symbols = info.get("symbols") or []
     if search:
         q = search.strip().upper()
