@@ -59,7 +59,7 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<"rank" | "change" | "volume">("rank");
   const [loading, setLoading] = useState(true);
-  const [marketType, setMarketType] = useState<"spot" | "futures">("spot");
+  const [marketType, setMarketType] = useState<"spot" | "futures" | "forex">("spot");
   const [interval, setIntervalTf] = useState("1h");
   const [selectedSymbol, setSelectedSymbol] = useState("BTCUSDT");
   const [candles, setCandles] = useState<Candle[]>([]);
@@ -113,7 +113,7 @@ export default function App() {
     return () => { alive = false; window.clearInterval(poll); if (reconnectTimer) clearTimeout(reconnectTimer); socket?.close(); };
   }, []);
 
-  const loadChartAndAnalysis = useCallback(async (symbol: string, mkt: "spot" | "futures", tf: string) => {
+  const loadChartAndAnalysis = useCallback(async (symbol: string, mkt: "spot" | "futures" | "forex", tf: string) => {
     setChartLoading(true);
     setAnalysisError(null);
     try {
@@ -140,12 +140,11 @@ export default function App() {
     const timer = window.setTimeout(() => {
       fetchBinancePairs(marketType, pairQuery.trim(), 1, 200)
         .then((data) => { if (active) { setBinancePairs(data.pairs || []); setPairsError(null); } })
-        .catch((error) => { if (active) setPairsError(error instanceof Error ? error.message : "Unable to load Binance pairs"); });
+        .catch((error) => { if (active) setPairsError(error instanceof Error ? error.message : "Unable to load pairs"); });
     }, 250);
     return () => { active = false; window.clearTimeout(timer); };
   }, [marketType, pairQuery]);
 
-  // Refresh the chart candle stream periodically; refresh the analysis less often to limit API load.
   useEffect(() => {
     let active = true;
     let busy = false;
@@ -171,7 +170,11 @@ export default function App() {
   const loadPairFromSearch = () => {
     const pair = pairQuery.trim().toUpperCase().replace(/[\/_-]/g, "");
     if (!pair) return;
-    void loadChartAndAnalysis(pair.endsWith("USDT") ? pair : `${pair}USDT`, marketType, interval);
+    void loadChartAndAnalysis(
+      marketType === "forex" ? pair.replace(/=X$/i, "") : (pair.endsWith("USDT") ? pair : `${pair}USDT`),
+      marketType,
+      interval,
+    );
   };
 
   const loadRankings = async (force = false) => {
@@ -182,7 +185,7 @@ export default function App() {
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Scan failed";
       setAnalysisError(msg.includes("451") || msg.toLowerCase().includes("restricted")
-        ? "Binance blocked this region (HTTP 451). Deploy backend on a non-restricted VPS."
+        ? "Binance blocked this region (HTTP 451). Try Forex mode, or deploy backend on a non-restricted VPS."
         : msg);
     } finally {
       setScanLoading(false);
@@ -217,7 +220,7 @@ export default function App() {
   const analyzeAsset = (symbol: string) => {
     setAgentSymbol(symbol);
     const pair = symbol.toUpperCase().endsWith("USDT") ? symbol.toUpperCase() : `${symbol.toUpperCase()}USDT`;
-    void loadChartAndAnalysis(pair, marketType, interval);
+    void loadChartAndAnalysis(pair, marketType === "forex" ? "spot" : marketType, interval);
     void (async () => {
       setAgentLoading(true); setAgentError(null);
       try { setAgentRun(await runAgents(symbol, interval)); }
@@ -237,13 +240,14 @@ export default function App() {
           <div className="brand-mark"><Activity size={21} /></div>
           <div>
             <strong>TRADING3 <span>SCANNER</span></strong>
-            <small>SPOT & FUTURES · RESEARCH ONLY</small>
+            <small>SPOT · FUTURES · FOREX · RESEARCH ONLY</small>
           </div>
         </div>
         <div className="top-actions">
           <div className="market-toggle">
-            <button type="button" className={marketType === "spot" ? "active" : ""} onClick={() => setMarketType("spot")}>Spot</button>
-            <button type="button" className={marketType === "futures" ? "active" : ""} onClick={() => setMarketType("futures")}>Futures</button>
+            <button type="button" className={marketType === "spot" ? "active" : ""} onClick={() => { setMarketType("spot"); setSelectedSymbol("BTCUSDT"); setPairQuery("BTCUSDT"); }}>Spot</button>
+            <button type="button" className={marketType === "futures" ? "active" : ""} onClick={() => { setMarketType("futures"); setSelectedSymbol("BTCUSDT"); setPairQuery("BTCUSDT"); }}>Futures</button>
+            <button type="button" className={marketType === "forex" ? "active" : ""} onClick={() => { setMarketType("forex"); setSelectedSymbol("EURUSD"); setPairQuery("EUR"); }}>Forex</button>
           </div>
           <span className="paper-pill"><span className="pulse-dot" /> ANALYSIS ONLY</span>
           <span className={`connection ${connected ? "online" : ""}`}>
@@ -255,20 +259,20 @@ export default function App() {
 
       <section className="hero">
         <div>
-          <div className="eyebrow"><Radio size={14} /> BINANCE {marketType.toUpperCase()} <span className="live-label">PUBLIC DATA</span></div>
+          <div className="eyebrow"><Radio size={14} /> {marketType === "forex" ? "FOREX" : "BINANCE"} {marketType.toUpperCase()} <span className="live-label">PUBLIC DATA</span></div>
           <h1>Full-market scanner with <em>real levels on chart.</em></h1>
-          <p>Dynamic USDT pairs · multi-timeframe setups · entry / stop / take-profit overlays. No hardcoded list. No live orders.</p>
+          <p>Crypto USDT pairs + Forex majors · multi-timeframe setups · entry / stop / take-profit overlays. Research only — no live orders.</p>
         </div>
         <div className="refresh-card"><Clock3 size={16} /><div><small>LAST SNAPSHOT</small><strong>{updated}</strong></div></div>
       </section>
 
       <div className="notice">
         <ShieldCheck size={17} />
-        <span><b>No live trading.</b> Scores are directional technical consensus, not probability of profit. Levels from ATR/structure on real candles.</span>
+        <span><b>No live trading.</b> Scores are directional technical consensus, not probability of profit. Levels from ATR/structure on real candles. Chart shows ENTRY (blue), SL (red), TP1–TP3 (green).</span>
       </div>
 
       <section className="stats-grid">
-        <div className="stat-card"><div className="stat-head">MARKET <CandlestickChart size={17} /></div><strong>{marketType.toUpperCase()}</strong><span className="stat-foot">Binance public API</span></div>
+        <div className="stat-card"><div className="stat-head">MARKET <CandlestickChart size={17} /></div><strong>{marketType.toUpperCase()}</strong><span className="stat-foot">{marketType === "forex" ? "Yahoo Finance public" : "Binance public API"}</span></div>
         <div className="stat-card"><div className="stat-head">GAINERS <ArrowUpRight size={17} /></div><strong className="green">{gainers}</strong><span className="stat-foot">Top-50 CG reference</span></div>
         <div className="stat-card"><div className="stat-head">LOSERS <ArrowDownRight size={17} /></div><strong className="red">{losers}</strong><span className="stat-foot">Negative 24h change</span></div>
         <div className="stat-card"><div className="stat-head">SCANNER <Target size={17} /></div><strong>{rankings?.scanned ?? "—"}</strong><span className="stat-foot">Pairs last scan</span></div>
@@ -281,12 +285,12 @@ export default function App() {
             <h2>{selectedSymbol} · {marketType} · {interval}</h2>
           </div>
           <div className="tf-row">
-            <input aria-label="Binance trading pair" list="binance-pair-options" value={pairQuery}
+            <input aria-label="Trading pair" list="pair-options" value={pairQuery}
               onChange={(e) => setPairQuery(e.target.value.toUpperCase())}
               onKeyDown={(e) => { if (e.key === "Enter") loadPairFromSearch(); }}
-              placeholder="Search pair e.g. BTCUSDT"
+              placeholder={marketType === "forex" ? "e.g. EURUSD" : "e.g. BTCUSDT"}
               style={{ width: 165, minWidth: 110, padding: "7px 9px", borderRadius: 6, border: "1px solid #29364a", background: "#111b28", color: "#e4eaf2" }} />
-            <datalist id="binance-pair-options">{binancePairs.map((pair) => <option key={pair.symbol} value={pair.symbol} />)}</datalist>
+            <datalist id="pair-options">{binancePairs.map((pair) => <option key={pair.symbol} value={pair.symbol} />)}</datalist>
             <button type="button" onClick={loadPairFromSearch}>Load pair</button>
             {TIMEFRAMES.map((tf) => <button key={tf} type="button" className={interval === tf ? "active" : ""} onClick={() => setIntervalTf(tf)}>{tf}</button>)}
           </div>
@@ -299,7 +303,7 @@ export default function App() {
             <TradingChart candles={candles} analysis={analysis} height={420} />
           </div>
           <div className="analysis-panel">
-            <h3>Trade analysis</h3>
+            <h3>Trade analysis — where to put your trade</h3>
             {analysis ? (
               <>
                 <div className="analysis-meta">
@@ -310,7 +314,7 @@ export default function App() {
                   <div><small>RSI</small><strong>{analysis.rsi?.toFixed(1) ?? "—"}</strong></div>
                   <div><small>ADX</small><strong>{analysis.adx?.toFixed(1) ?? "—"}</strong></div>
                 </div>
-                {((analysis.setup === "bullish" && analysis.bias === "LONG") || (analysis.setup === "bearish" && marketType === "futures" && analysis.bias === "SHORT")) && analysis.entry != null ? (
+                {((analysis.setup === "bullish" && analysis.bias === "LONG") || (analysis.setup === "bearish" && (marketType === "futures" || marketType === "forex") && analysis.bias === "SHORT")) && analysis.entry != null ? (
                   <ul className="level-list">
                     <li><span>Entry</span><b>{money(analysis.entry)}</b></li>
                     <li><span>Stop loss</span><b className="sig-sell">{money(analysis.stop_loss)}</b></li>
@@ -325,7 +329,7 @@ export default function App() {
                     ) : null}
                   </ul>
                 ) : (
-                  <div className="no-trade">{marketType === "spot" && analysis.setup === "bearish" ? "BEARISH MARKET — Spot shorting is unsupported; no short trade plan is shown." : "NO TRADE — conditions unclear, conflicting, or no valid levels."}</div>
+                  <div className="no-trade">{marketType === "spot" && analysis.setup === "bearish" ? "BEARISH MARKET — Spot shorting is unsupported; no short trade plan is shown." : "NO TRADE — conditions unclear, conflicting, or no valid levels. When a plan is active, use the ENTRY / SL / TP lines drawn on the chart."}</div>
                 )}
                 <p style={{ fontSize: 11, color: "#8b99ad", marginTop: 12, lineHeight: 1.5 }}>{analysis.explanation}</p>
                 {analysis.confirmation?.length ? <p style={{ fontSize: 11, color: "#62d9a8" }}>Evidence: {analysis.confirmation.slice(0, 4).join(" · ")}</p> : null}
@@ -351,168 +355,97 @@ export default function App() {
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, padding: "0 22px 18px" }}>
           <div className="rank-section">
-            <h3 className="setup-bullish">Strongest bullish</h3>
-            <table className="rank-table">
-              <thead><tr><th>PAIR</th><th>SCORE</th><th>RSI</th><th>Δ24H</th></tr></thead>
-              <tbody>
-                {(rankings?.bullish || []).slice(0, 10).map((r) => (
-                  <tr key={r.symbol} onClick={() => selectFromRank(r)}>
-                    <td>{r.symbol}</td>
-                    <td className="setup-bullish">{r.score?.toFixed(2)}</td>
-                    <td>{r.rsi?.toFixed(0) ?? "—"}</td>
-                    <td>{r.change_24h_pct?.toFixed(2) ?? "—"}%</td>
-                  </tr>
-                ))}
-                {!rankings?.bullish?.length ? <tr><td colSpan={4} className="empty">Run a scan to populate</td></tr> : null}
-              </tbody>
-            </table>
+            <h3 className="setup-bullish">Bullish</h3>
+            {(rankings?.bullish || []).slice(0, 8).map((r) => (
+              <button key={r.symbol + "b"} type="button" className="rank-row" onClick={() => selectFromRank(r)}>
+                <span>{r.symbol}</span>
+                <span className="setup-bullish">{r.score?.toFixed(2)}</span>
+              </button>
+            ))}
+            {!rankings?.bullish?.length ? <div className="empty">No bullish setups</div> : null}
           </div>
           <div className="rank-section">
-            <h3 className="setup-bearish">Strongest bearish</h3>
-            <table className="rank-table">
-              <thead><tr><th>PAIR</th><th>SCORE</th><th>RSI</th><th>Δ24H</th></tr></thead>
-              <tbody>
-                {(rankings?.bearish || []).slice(0, 10).map((r) => (
-                  <tr key={r.symbol} onClick={() => selectFromRank(r)}>
-                    <td>{r.symbol}</td>
-                    <td className="setup-bearish">{r.score?.toFixed(2)}</td>
-                    <td>{r.rsi?.toFixed(0) ?? "—"}</td>
-                    <td>{r.change_24h_pct?.toFixed(2) ?? "—"}%</td>
-                  </tr>
-                ))}
-                {!rankings?.bearish?.length ? <tr><td colSpan={4} className="empty">Run a scan to populate</td></tr> : null}
-              </tbody>
-            </table>
+            <h3 className="setup-bearish">Bearish</h3>
+            {(rankings?.bearish || []).slice(0, 8).map((r) => (
+              <button key={r.symbol + "s"} type="button" className="rank-row" onClick={() => selectFromRank(r)}>
+                <span>{r.symbol}</span>
+                <span className="setup-bearish">{r.score?.toFixed(2)}</span>
+              </button>
+            ))}
+            {!rankings?.bearish?.length ? <div className="empty">No bearish setups</div> : null}
           </div>
-        </div>
-        <div style={{ padding: "0 22px 18px", fontSize: 11, color: "#6f7d91" }}>
-          {rankings?.disclaimer || "Scores are directional consensus only."}
-          {rankings?.scanned != null ? ` · Scanned ${rankings.scanned} pairs in ${rankings.duration_sec ?? "?"}s` : ""}
         </div>
       </section>
 
-      <section className="market-panel agents-panel">
+      <section className="market-panel">
         <div className="panel-heading">
           <div>
             <div className="eyebrow"><Bot size={14} /> AI AGENTS</div>
-            <h2>Research desk</h2>
+            <h2>Multi-agent research</h2>
           </div>
-          <div className="market-status">RESEARCH ONLY · NO LIVE ORDERS</div>
-        </div>
-        <div className="agent-controls">
-          <label className="search-box agent-symbol">
-            <Crosshair size={16} />
-            <input value={agentSymbol} onChange={(e) => setAgentSymbol(e.target.value.toUpperCase())}
-              placeholder="Symbol e.g. BTC" onKeyDown={(e) => { if (e.key === "Enter") void onAnalyzeAgents(); }} />
-          </label>
-          <button className="btn-primary" type="button" disabled={agentLoading} onClick={() => void onAnalyzeAgents()}>
-            {agentLoading ? "Running agents…" : "Run 10 agents"}
-          </button>
-          <div className="chip-row">
-            {topSymbols.map((s) => (
-              <button key={s} type="button" className="chip" onClick={() => analyzeAsset(s)}>{s}</button>
-            ))}
+          <div className="tf-row">
+            <input value={agentSymbol} onChange={(e) => setAgentSymbol(e.target.value.toUpperCase())} placeholder="BTC or ETH" style={{ width: 100, padding: "7px 9px", borderRadius: 6, border: "1px solid #29364a", background: "#111b28", color: "#e4eaf2" }} />
+            <button className="btn-primary" type="button" disabled={agentLoading} onClick={() => void onAnalyzeAgents()}>{agentLoading ? "Running…" : "Run agents"}</button>
           </div>
         </div>
         {agentError ? <div className="error-banner"><AlertTriangle size={16} />{agentError}</div> : null}
         {agg ? (
-          <div className="consensus-row">
-            <div className="consensus-card"><small>CONSENSUS</small><strong className={signalClass(agg.signal)}>{agg.signal}</strong>
-              <span>score {agg.score?.toFixed?.(3) ?? agg.score} · conf {(agg.confidence * 100).toFixed(0)}%</span></div>
-            <div className="consensus-card"><small>RISK VETO</small><strong className={agg.risk_veto ? "sig-sell" : "sig-buy"}>{agg.risk_veto ? "BLOCKED" : "CLEAR"}</strong>
-              <span>{agg.risk_veto ? agg.risk_explanation || "Veto active" : "Risk checks passed"}</span></div>
-            <div className="consensus-card"><small>BIAS</small><strong className={signalClass(plan?.bias || "NONE")}>{plan?.bias || "NONE"}</strong>
-              <span>{plan?.action || "-"}</span></div>
+          <div style={{ padding: "0 22px 18px" }}>
+            <div className="analysis-meta">
+              <div><small>SIGNAL</small><strong className={signalClass(agg.signal)}>{agg.signal}</strong></div>
+              <div><small>CONFIDENCE</small><strong>{(agg.confidence * 100).toFixed(0)}%</strong></div>
+              <div><small>RISK VETO</small><strong>{agg.risk_veto ? "YES" : "NO"}</strong></div>
+            </div>
+            <p style={{ fontSize: 12, color: "#9aa4b2" }}>{agg.explanation}</p>
+            {plan ? (
+              <ul className="level-list">
+                <li><span>Bias</span><b>{plan.bias}</b></li>
+                <li><span>Entry</span><b>{money(plan.suggested_entry)}</b></li>
+                <li><span>SL</span><b className="sig-sell">{money(plan.stop_loss)}</b></li>
+                <li><span>TP1</span><b className="sig-buy">{money(plan.take_profit_1)}</b></li>
+                <li><span>TP2</span><b className="sig-buy">{money(plan.take_profit_2)}</b></li>
+              </ul>
+            ) : null}
           </div>
         ) : null}
-        {plan && plan.suggested_entry != null ? (
-          <div className="plan-grid">
-            <div className="plan-card"><Target size={15} /><small>ENTRY</small><strong>{money(plan.suggested_entry)}</strong></div>
-            <div className="plan-card plan-sl"><small>STOP LOSS</small><strong>{money(plan.stop_loss)}</strong></div>
-            <div className="plan-card plan-tp"><small>TAKE PROFIT 1</small><strong>{money(plan.take_profit_1)}</strong><span>R:R {plan.risk_reward_1 ?? "-"}</span></div>
-            <div className="plan-card plan-tp"><small>TAKE PROFIT 2</small><strong>{money(plan.take_profit_2)}</strong><span>R:R {plan.risk_reward_2 ?? "-"}</span></div>
-            <div className="plan-card"><small>SUPPORT</small><strong>{money(plan.support)}</strong></div>
-            <div className="plan-card"><small>RESISTANCE</small><strong>{money(plan.resistance)}</strong></div>
-          </div>
-        ) : null}
-        {agentRun?.results ? (
-          <div className="agent-grid">
-            {agentRun.results.map((r: AgentResult) => (
-              <div key={r.agent_id} className="agent-card">
-                <div className="agent-card-top"><b>{r.agent_name}</b><span className={`sig-pill ${signalClass(r.signal)}`}>{r.signal}</span></div>
-                <div className="agent-meta">conf {(r.confidence * 100).toFixed(0)}% · {r.status}{r.duration_ms != null ? ` · ${r.duration_ms.toFixed(0)}ms` : ""}</div>
-                <p>{r.explanation}</p>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="empty agents-empty">Pick a symbol and run the 10 agents.</div>
-        )}
       </section>
 
       <section className="market-panel" style={{ marginTop: 18 }}>
         <div className="panel-heading">
           <div>
-            <div className="eyebrow"><Gauge size={14} /> MARKET WATCH</div>
-            <h2>Top cryptocurrencies (CoinGecko reference)</h2>
+            <div className="eyebrow"><Search size={14} /> TOP ASSETS</div>
+            <h2>CoinGecko snapshot</h2>
           </div>
-          <div className="market-status">
-            <span className={`status-dot ${snapshot.status === "live" ? "ok" : ""}`} />
-            {snapshot.status === "live" ? "Feed live" : snapshot.status}
-          </div>
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter…" style={{ width: 140, padding: "7px 9px", borderRadius: 6, border: "1px solid #29364a", background: "#111b28", color: "#e4eaf2" }} />
         </div>
-        {snapshot.error ? <div className="error-banner"><AlertTriangle size={16} />{snapshot.error}</div> : null}
-        <div className="toolbar">
-          <label className="search-box"><Search size={16} />
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search coin or symbol..." />
-          </label>
-          <select value={sort} onChange={(e) => setSort(e.target.value as "rank" | "change" | "volume")}>
-            <option value="rank">Market cap rank</option>
-            <option value="change">24h change</option>
-            <option value="volume">24h volume</option>
-          </select>
-        </div>
-        <div className="table-wrap">
-          <table>
-            <thead><tr><th>ASSET</th><th>PRICE</th><th>24H CHANGE</th><th>7D TREND</th><th>MARKET CAP</th><th>24H VOLUME</th><th>ANALYZE</th></tr></thead>
+        <div className="asset-table-wrap">
+          {loading ? <div className="empty">Loading market…</div> : null}
+          <table className="asset-table">
+            <thead>
+              <tr>
+                <th onClick={() => setSort("rank")}>#</th>
+                <th>Asset</th>
+                <th onClick={() => setSort("change")}>24h</th>
+                <th onClick={() => setSort("volume")}>Vol</th>
+                <th>7d</th>
+                <th></th>
+              </tr>
+            </thead>
             <tbody>
-              {loading && assets.length === 0 ? <tr><td colSpan={7} className="empty">Loading…</td></tr> : null}
-              {!loading && assets.length === 0 ? <tr><td colSpan={7} className="empty">No matching assets.</td></tr> : null}
-              {assets.map((asset) => {
-                const change = asset.change_24h_pct;
-                const positive = (change ?? 0) >= 0;
-                return (
-                  <tr key={asset.id}>
-                    <td>
-                      <div className="asset-cell">
-                        <span className="rank">{asset.rank ?? "-"}</span>
-                        {asset.image ? <img src={asset.image} alt="" /> : <span className="coin-placeholder">{(asset.symbol ?? "?").slice(0, 1)}</span>}
-                        <div><b>{asset.name}</b><small>{asset.symbol}</small></div>
-                      </div>
-                    </td>
-                    <td className="price">{money(asset.price_usd)}</td>
-                    <td><span className={`change ${positive ? "green-bg" : "red-bg"}`}>{positive ? "+" : ""}{change?.toFixed(2) ?? "-"}%</span></td>
-                    <td><Sparkline values={asset.sparkline_7d ?? []} positive={positive} /></td>
-                    <td>{money(asset.market_cap_usd)}</td>
-                    <td>{money(asset.volume_24h_usd)}</td>
-                    <td><button type="button" className="chip" onClick={() => analyzeAsset(asset.symbol)}>Analyze</button></td>
-                  </tr>
-                );
-              })}
+              {assets.slice(0, 30).map((a) => (
+                <tr key={a.id}>
+                  <td>{a.rank ?? "—"}</td>
+                  <td><strong>{a.symbol}</strong> <span className="muted">{a.name}</span></td>
+                  <td className={(a.change_24h_pct ?? 0) >= 0 ? "green" : "red"}>{(a.change_24h_pct ?? 0).toFixed(2)}%</td>
+                  <td>{a.volume_24h_usd != null ? `$${(a.volume_24h_usd / 1e6).toFixed(1)}M` : "—"}</td>
+                  <td><Sparkline values={a.sparkline_7d || []} positive={(a.change_24h_pct ?? 0) >= 0} /></td>
+                  <td><button type="button" onClick={() => analyzeAsset(a.symbol)}>Analyze</button></td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
-        <div className="table-footer">
-          <span>Showing {assets.length} of {snapshot.count} assets</span>
-          <span>CoinGecko top list · Scanner uses full Binance USDT universe</span>
-        </div>
       </section>
-
-      <footer>
-        <div className="footer-brand"><CircleDollarSign size={17} /> TRADING3</div>
-        <span>Research only. No real-money trading is enabled.</span>
-        <span className="version">V2 · SPOT+FUTURES · SCANNER · CHARTS</span>
-      </footer>
     </main>
   );
 }

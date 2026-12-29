@@ -4,6 +4,7 @@ from ..config import settings
 from ..core.exceptions import MarketDataError
 from ..market_data import market_data_service
 from ..market_data.binance_public import binance_public, to_binance_symbol
+from ..market_data.forex_public import forex_public, to_forex_symbol
 
 router = APIRouter(prefix="/api/market", tags=["market"])
 
@@ -70,13 +71,24 @@ async def get_candles(
     symbol: str = Query(...),
     interval: str = Query("1h"),
     limit: int = Query(200, ge=1, le=1500),
-    market: str = Query("spot", description="spot or futures"),
+    market: str = Query("spot", description="spot, futures, or forex"),
 ):
-    if not settings.binance_enabled:
-        raise HTTPException(status_code=503, detail="Binance public adapter disabled")
-    if market not in ("spot", "futures"):
-        raise HTTPException(status_code=400, detail="market must be spot or futures")
+    if market not in ("spot", "futures", "forex"):
+        raise HTTPException(status_code=400, detail="market must be spot, futures, or forex")
     try:
+        if market == "forex":
+            candles = await forex_public.get_klines(symbol, interval=interval, limit=limit)
+            return {
+                "symbol": to_forex_symbol(symbol),
+                "interval": interval,
+                "market": "forex",
+                "count": len(candles),
+                "candles": candles,
+                "provider": "yahoo_finance",
+                "trading": False,
+            }
+        if not settings.binance_enabled:
+            raise HTTPException(status_code=503, detail="Binance public adapter disabled")
         candles = await binance_public.get_klines(symbol, interval=interval, limit=limit, market=market)  # type: ignore[arg-type]
         return {
             "symbol": to_binance_symbol(symbol),
@@ -89,6 +101,8 @@ async def get_candles(
         }
     except MarketDataError as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
+    except HTTPException:
+        raise
     except Exception as err:
         raise HTTPException(status_code=502, detail=str(err)) from err
 
@@ -96,15 +110,13 @@ async def get_candles(
 @router.get("/candles/multi")
 async def get_candles_multi(
     symbol: str = Query(...),
-    intervals: str = Query("15m,1h,4h,1d", description="Comma-separated Binance intervals"),
+    intervals: str = Query("15m,1h,4h,1d", description="Comma-separated intervals"),
     limit: int = Query(100, ge=10, le=500),
-    market: str = Query("spot", description="spot or futures"),
+    market: str = Query("spot", description="spot, futures, or forex"),
 ):
     """Fetch several timeframes at once for multi-TF research."""
-    if not settings.binance_enabled:
-        raise HTTPException(status_code=503, detail="Binance public adapter disabled")
-    if market not in ("spot", "futures"):
-        raise HTTPException(status_code=400, detail="market must be spot or futures")
+    if market not in ("spot", "futures", "forex"):
+        raise HTTPException(status_code=400, detail="market must be spot, futures, or forex")
     out = {}
     errors = {}
     for part in intervals.split(","):
@@ -112,7 +124,12 @@ async def get_candles_multi(
         if not iv:
             continue
         try:
-            candles = await binance_public.get_klines(symbol, interval=iv, limit=limit, market=market)  # type: ignore[arg-type]
+            if market == "forex":
+                candles = await forex_public.get_klines(symbol, interval=iv, limit=limit)
+            else:
+                if not settings.binance_enabled:
+                    raise MarketDataError("Binance public adapter disabled")
+                candles = await binance_public.get_klines(symbol, interval=iv, limit=limit, market=market)  # type: ignore[arg-type]
             closes = [c["close"] for c in candles]
             out[iv] = {
                 "count": len(candles),
@@ -124,12 +141,13 @@ async def get_candles_multi(
             }
         except Exception as err:
             errors[iv] = str(err)
+    sym = to_forex_symbol(symbol) if market == "forex" else to_binance_symbol(symbol)
     return {
-        "symbol": to_binance_symbol(symbol),
+        "symbol": sym,
         "market": market,
         "timeframes": out,
         "errors": errors or None,
-        "provider": "binance_public",
+        "provider": "yahoo_finance" if market == "forex" else "binance_public",
         "trading": False,
     }
 
@@ -155,12 +173,19 @@ async def get_depth(
 @router.get("/ticker")
 async def get_ticker(
     symbol: str = Query(...),
-    market: str = Query("spot", description="spot or futures"),
+    market: str = Query("spot", description="spot, futures, or forex"),
 ):
+    if market == "forex":
+        try:
+            return await forex_public.get_ticker(symbol)
+        except MarketDataError as err:
+            raise HTTPException(status_code=400, detail=str(err)) from err
+        except Exception as err:
+            raise HTTPException(status_code=502, detail=str(err)) from err
     if not settings.binance_enabled:
         raise HTTPException(status_code=503, detail="Binance public adapter disabled")
     if market not in ("spot", "futures"):
-        raise HTTPException(status_code=400, detail="market must be spot or futures")
+        raise HTTPException(status_code=400, detail="market must be spot, futures, or forex")
     try:
         return await binance_public.get_ticker_24h(symbol, market=market)  # type: ignore[arg-type]
     except MarketDataError as err:
@@ -203,3 +228,16 @@ async def exchange_info(
         raise
     except Exception as err:
         raise HTTPException(status_code=502, detail=str(err)) from err
+
+
+@router.get("/forex/pairs")
+async def list_forex_pairs():
+    """Static list of supported major/cross FX pairs (Yahoo Finance public data)."""
+    return {
+        "market": "forex",
+        "pairs": forex_public.list_pairs(),
+        "count": len(forex_public.list_pairs()),
+        "provider": "yahoo_finance",
+        "trading": False,
+        "note": "Research only. Candles via Yahoo Finance public chart API. No live orders.",
+    }

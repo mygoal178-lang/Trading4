@@ -2,7 +2,7 @@
 
 **Audit fixes applied:** health() shape, market API futures params, requirements dedupe, rankings geo-block errors, exchange-info market support.
 
-**Upgraded:** Binance Spot + USDT-M Futures · full USDT pair scanner · interactive charts with entry/SL/TP overlays · multi-timeframe TA · research-only (no live orders).
+**Upgraded:** Binance Spot + USDT-M Futures · **Forex majors (Yahoo Finance)** · full USDT pair scanner · interactive charts with entry/SL/TP overlays · multi-timeframe TA · research-only (no live orders).
 
 ---
 
@@ -93,8 +93,9 @@ Or use `vercel dev` from the repo root if you have Vercel CLI.
 
 - Top assets market snapshot (CoinGecko) plus a separate dynamic Binance USDT pair directory
 - Spot and USDT-M Futures scanner (up to 200 highest-volume eligible USDT pairs per scan; adjust server cap carefully)
-- Binance pair search, candlestick charts, periodic candle refresh and ATR-based entry-zone / SL / TP overlays
-- Spot bearishness is informational only; short plans are shown only for Futures
+- **Forex majors & crosses** (EURUSD, GBPUSD, USDJPY, … + Gold/Silver proxies) via Yahoo Finance public chart API
+- Binance + Forex pair search, candlestick charts, periodic candle refresh and ATR-based entry-zone / SL / TP overlays
+- Spot bearishness is informational only; short plans are shown for Futures **and Forex**
 - 10 AI agents with risk veto + trade plan
 - Virtual paper-trading engine (no real money)
 - Frontend polls the CoinGecko market snapshot every 60s; chart candles refresh every 15s and chart analysis every 60s
