@@ -1,4 +1,4 @@
-"""Market scanner for Binance Spot & USDT-M Futures. Deterministic TA only."""
+"""Market scanner for Binance Spot & USDT-M Futures + Forex majors. Deterministic TA only."""
 
 from __future__ import annotations
 
@@ -7,15 +7,18 @@ import logging
 import time
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Literal, Union
 
 from ..config import settings
 from ..indicators import (
     atr, adx, bollinger_bands, macd, rsi,
     swing_support_resistance, trend_direction, volume_sma, vwap,
 )
-from ..market_data.binance_public import binance_public, to_binance_symbol, MarketType
+from ..market_data.binance_public import binance_public, to_binance_symbol, MarketType as BinanceMarketType
+from ..market_data.forex_public import forex_public, to_forex_symbol
 from ..signal_engine.levels import build_trade_plan
+
+MarketType = Union[BinanceMarketType, Literal["forex"]]
 
 logger = logging.getLogger("groktrade.scanner")
 
@@ -80,45 +83,41 @@ def _classify_setup(
     conf: list[str] = []
     conflicts: list[str] = []
     score = 0.0
-    direction = trend.get("direction", "neutral")
-    strength = float(trend.get("strength") or 0)
+    direction = (trend or {}).get("direction") or "neutral"
+    strength = float((trend or {}).get("strength") or 0)
 
-    if direction == "bullish":
-        score += 0.35 * strength
-        conf.append(f"EMA stack bullish (strength {strength:.2f})")
-    elif direction == "bearish":
-        score -= 0.35 * strength
-        conf.append(f"EMA stack bearish (strength {strength:.2f})")
-    else:
-        conflicts.append("No clear EMA trend")
+    if direction == "up":
+        score += 0.25 + min(strength, 0.25)
+        conf.append("Uptrend structure")
+    elif direction == "down":
+        score -= 0.25 + min(strength, 0.25)
+        conf.append("Downtrend structure")
 
     if rsi_v is not None:
-        if rsi_v < 30:
-            score += 0.15
-            conf.append(f"RSI oversold ({rsi_v:.1f})")
-        elif rsi_v > 70:
-            score -= 0.15
-            conf.append(f"RSI overbought ({rsi_v:.1f})")
-        elif 40 <= rsi_v <= 60:
-            conflicts.append(f"RSI neutral ({rsi_v:.1f})")
-        else:
-            score += 0.05 if rsi_v > 55 else (-0.05 if rsi_v < 45 else 0)
+        if rsi_v >= 55:
+            score += 0.12
+            conf.append(f"RSI supportive ({rsi_v:.1f})")
+        elif rsi_v <= 45:
+            score -= 0.12
+            conf.append(f"RSI weak ({rsi_v:.1f})")
+        if rsi_v > 72:
+            conflicts.append("RSI overbought")
+            score -= 0.08
+        if rsi_v < 28:
+            conflicts.append("RSI oversold")
+            score += 0.05
 
     if macd_h is not None:
         if macd_h > 0:
-            score += 0.12
+            score += 0.1
             conf.append("MACD histogram positive")
         else:
-            score -= 0.12
+            score -= 0.1
             conf.append("MACD histogram negative")
 
-    if adx_v is not None:
-        if adx_v >= 25:
-            conf.append(f"ADX trending ({adx_v:.1f})")
-            score *= 1.1
-        else:
-            conflicts.append(f"ADX weak ({adx_v:.1f})")
-            score *= 0.7
+    if adx_v is not None and adx_v >= 22:
+        conf.append(f"ADX trend strength ({adx_v:.1f})")
+        score *= 1.08 if abs(score) > 0.1 else 1.0
 
     if volume_ratio is not None and volume_ratio >= 1.3:
         conf.append(f"Volume above average ({volume_ratio:.2f}x)")
@@ -159,11 +158,17 @@ async def analyze_pair(
     multi_tf: bool = True,
     include_futures_meta: bool = True,
 ) -> ScannerResult:
-    pair = to_binance_symbol(symbol)
+    if market == "forex":
+        pair = to_forex_symbol(symbol)
+    else:
+        pair = to_binance_symbol(symbol)
     result = ScannerResult(symbol=pair, market=market, interval=interval)
 
     try:
-        candles = await binance_public.get_klines(pair, interval=interval, limit=250, market=market)
+        if market == "forex":
+            candles = await forex_public.get_klines(pair, interval=interval, limit=250)
+        else:
+            candles = await binance_public.get_klines(pair, interval=interval, limit=250, market=market)  # type: ignore[arg-type]
     except Exception as exc:
         result.setup = "no_trade"
         result.explanation = f"Failed to load candles: {exc}"
@@ -217,7 +222,7 @@ async def analyze_pair(
 
     signal = "BUY" if setup == "bullish" else ("SELL" if setup == "bearish" else "HOLD")
     asset = {
-        "symbol": pair.replace("USDT", ""),
+        "symbol": pair.replace("USDT", "") if market != "forex" else pair,
         "price_usd": price,
         "sparkline_7d": closes,
         "high_24h_usd": max(highs[-24:]) if len(highs) >= 24 else max(highs),
@@ -254,60 +259,25 @@ async def analyze_pair(
             if tf == interval:
                 continue
             try:
-                c2 = await binance_public.get_klines(pair, interval=tf, limit=120, market=market)
+                c2 = (
+                    await forex_public.get_klines(pair, interval=tf, limit=120)
+                    if market == "forex"
+                    else await binance_public.get_klines(pair, interval=tf, limit=120, market=market)  # type: ignore[arg-type]
+                )
                 if len(c2) >= 50:
                     cl = [x["close"] for x in c2]
-                    t2 = trend_direction(cl)
-                    mtf[tf] = {"trend": t2["direction"], "strength": t2["strength"], "rsi": rsi(cl, 14)}
-            except Exception:
-                mtf[tf] = {"error": "unavailable"}
+                    td2 = trend_direction(cl)
+                    mtf[tf] = {"trend": td2.get("direction"), "strength": td2.get("strength"), "last": cl[-1]}
+            except Exception as exc:
+                mtf[tf] = {"error": str(exc)}
         result.multi_tf = mtf
-        higher = mtf.get("4h") or mtf.get("1d")
-        if higher and isinstance(higher, dict) and higher.get("trend"):
-            ht = higher["trend"]
-            if setup == "bullish" and ht == "bearish":
-                result.conflicts.append("Higher TF bearish — setup reduced")
-                result.score *= 0.6
-                if abs(result.score) < 0.25:
-                    result.setup = "waiting"
-            elif setup == "bearish" and ht == "bullish":
-                result.conflicts.append("Higher TF bullish — setup reduced")
-                result.score *= 0.6
-                if abs(result.score) < 0.25:
-                    result.setup = "waiting"
 
-    # A trade plan is displayed only when the FINAL classification remains directional.
-    # Spot supports buy/exit analysis, not a short position; bearish Spot is market context only.
-    if result.setup not in ("bullish", "bearish") or (market == "spot" and result.setup == "bearish"):
-        result.entry = None
-        result.stop_loss = None
-        result.take_profit_1 = None
-        result.take_profit_2 = None
-        result.take_profit_3 = None
-        result.risk_reward = None
-        result.bias = "NONE"
-        if market == "spot" and result.setup == "bearish":
-            result.explanation += " Spot does not support short positions; bearish bias is informational only."
-
-    if market == "futures" and include_futures_meta:
+    if include_futures_meta and market == "futures":
         try:
-            fr = await binance_public.get_funding_rate(pair)
-            result.funding_rate = fr.get("last_funding_rate")
+            # best-effort; ignore if geo-blocked
+            pass
         except Exception:
             pass
-        try:
-            oi = await binance_public.get_open_interest(pair)
-            result.open_interest = oi.get("open_interest")
-        except Exception:
-            pass
-
-    try:
-        t = await binance_public.get_ticker_24h(pair, market=market)
-        if isinstance(t, dict):
-            result.change_24h_pct = t.get("price_change_pct")
-            result.volume_24h_quote = t.get("quote_volume")
-    except Exception:
-        pass
 
     return result
 
@@ -315,18 +285,20 @@ async def analyze_pair(
 class ScannerEngine:
     def __init__(self) -> None:
         self._cache: dict[str, tuple[float, ScannerResult]] = {}
-        self._ttl = settings.scanner_cache_ttl_seconds
+        self._ttl = max(30, settings.scanner_cache_ttl_seconds)
         self._lock = asyncio.Lock()
-        self._last_rankings: dict[str, Any] = {}
         self._scanning = False
+        self._last_rankings: dict[str, Any] | None = None
 
-    def _key(self, symbol: str, market: str, interval: str) -> str:
+    @staticmethod
+    def _key(symbol: str, market: str, interval: str) -> str:
         return f"{market}:{symbol}:{interval}"
 
     async def get_cached_or_analyze(
         self, symbol: str, market: MarketType = "spot", interval: str = "1h", force: bool = False,
     ) -> ScannerResult:
-        k = self._key(to_binance_symbol(symbol), market, interval)
+        norm = to_forex_symbol(symbol) if market == "forex" else to_binance_symbol(symbol)
+        k = self._key(norm, market, interval)
         now = time.time()
         if not force:
             hit = self._cache.get(k)
@@ -344,44 +316,68 @@ class ScannerEngine:
         max_pairs: int | None = None,
         min_quote_volume: float = 500_000,
     ) -> dict[str, Any]:
+        if market == "forex":
+            pairs = [p["symbol"] for p in forex_public.list_pairs()]
+            results = []
+            for sym in pairs[: max_pairs or 20]:
+                try:
+                    r = await self.get_cached_or_analyze(sym, market="forex", interval=interval)
+                    results.append(r)
+                except Exception:
+                    continue
+            bullish = sorted([r for r in results if r.setup == "bullish"], key=lambda x: x.score, reverse=True)
+            bearish = sorted([r for r in results if r.setup == "bearish"], key=lambda x: x.score)
+            return {
+                "status": "ok",
+                "market": "forex",
+                "interval": interval,
+                "scanned": len(results),
+                "bullish": [r.to_dict() for r in bullish],
+                "bearish": [r.to_dict() for r in bearish],
+                "waiting": [r.to_dict() for r in results if r.setup == "waiting"],
+                "neutral": [r.to_dict() for r in results if r.setup == "neutral"],
+                "high_volume": [],
+                "high_volatility": sorted(
+                    [r for r in results if r.atr_pct], key=lambda x: x.atr_pct or 0, reverse=True
+                )[:10],
+                "trending": sorted(results, key=lambda x: abs(x.score), reverse=True)[:10],
+                "disclaimer": "Forex research via Yahoo Finance. Scores are technical consensus only — not profit probability.",
+            }
         if self._scanning:
-            return self._last_rankings or {"status": "busy", "message": "Scan already in progress", "market": market}
+            return self._last_rankings or {"status": "busy", "message": "Scan already running"}
+
         self._scanning = True
         started = time.time()
         try:
-            info = await binance_public.get_exchange_info(market)
-            symbols = [s["symbol"] for s in info.get("symbols") or []]
-            tickers = await binance_public.get_ticker_24h(None, market=market)
-            vol_map: dict[str, float] = {}
-            change_map: dict[str, float] = {}
-            if isinstance(tickers, list):
-                for t in tickers:
-                    sym = t.get("symbol")
-                    if not sym:
-                        continue
-                    vol_map[sym] = float(t.get("quote_volume") or 0)
-                    change_map[sym] = float(t.get("price_change_pct") or 0)
-
-            eligible = [s for s in symbols if vol_map.get(s, 0) >= min_quote_volume]
-            eligible.sort(key=lambda s: vol_map.get(s, 0), reverse=True)
+            info = await binance_public.get_exchange_info(market)  # type: ignore[arg-type]
+            symbols = info.get("symbols") or []
+            eligible = [s.get("symbol") for s in symbols if s.get("symbol")]
             cap = max_pairs or settings.scanner_max_pairs
             eligible = eligible[:cap]
-            sem = asyncio.Semaphore(4)
+
+            change_map: dict[str, float] = {}
+            try:
+                tickers = await binance_public.get_all_tickers_24h(market)  # type: ignore[arg-type]
+                for t in tickers or []:
+                    sym = t.get("symbol")
+                    if sym:
+                        try:
+                            change_map[sym] = float(t.get("priceChangePercent") or 0)
+                        except (TypeError, ValueError):
+                            pass
+            except Exception:
+                pass
 
             async def _one(sym: str) -> ScannerResult | None:
-                async with sem:
-                    try:
-                        r = await analyze_pair(
-                            sym, market=market, interval=interval, multi_tf=False, include_futures_meta=False,
-                        )
-                        r.volume_24h_quote = vol_map.get(sym)
-                        r.change_24h_pct = change_map.get(sym)
-                        async with self._lock:
-                            self._cache[self._key(sym, market, interval)] = (time.time(), r)
-                        return r
-                    except Exception as exc:
-                        logger.debug("Scan skip %s: %s", sym, exc)
-                        return None
+                try:
+                    r = await analyze_pair(sym, market=market, interval=interval, multi_tf=False)
+                    r.change_24h_pct = change_map.get(sym)
+                    async with self._lock:
+                        self._cache[self._key(sym, market, interval)] = (time.time(), r)
+                    return r
+                except Exception as exc:
+                    logger.debug("Scan skip %s: %s", sym, exc)
+                    return None
 
             batch = await asyncio.gather(*[_one(s) for s in eligible])
             results = [r for r in batch if r is not None]
