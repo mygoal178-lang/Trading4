@@ -19,7 +19,7 @@ async def get_assets():
             snap = await market_data_service.snapshot()
         except MarketDataError as exc:
             if snap["count"] == 0:
-                raise HTTPException(status_code=503, detail=str(exc)) from exp
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
             snap = await market_data_service.snapshot()
     return snap
 
