@@ -121,6 +121,6 @@ async def rankings(market: str = Query("spot"), interval: str = Query("1h")):
         if "451" in msg or "restricted location" in msg.lower():
             raise HTTPException(
                 503,
-                detail="Binance futures/spot geo-blocked from this region. Forex still works; try market=forex.",
+                detail="Binance geo-blocked from this region. Forex still works; try market=forex.",
             ) from e
         raise HTTPException(502, str(e)) from e
