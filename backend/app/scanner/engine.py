@@ -222,7 +222,7 @@ async def analyze_pair(
 
     signal = "BUY" if setup == "bullish" else ("SELL" if setup == "bearish" else "HOLD")
     asset = {
-        "symbol": pair.replace("USDT", "") if market != "forex" else pair,
+        "symbol": pair if market == "forex" else pair.replace("USDT", ""),
         "price_usd": price,
         "sparkline_7d": closes,
         "high_24h_usd": max(highs[-24:]) if len(highs) >= 24 else max(highs),
@@ -272,12 +272,57 @@ async def analyze_pair(
                 mtf[tf] = {"error": str(exc)}
         result.multi_tf = mtf
 
-    if include_futures_meta and market == "futures":
+        # Higher-TF confirmation soft adjust
+        for tf, info in mtf.items():
+            if not isinstance(info, dict) or "trend" not in info:
+                continue
+            ht = info.get("trend")
+            if setup == "bullish" and ht == "bearish":
+                result.conflicts.append(f"Higher TF ({tf}) bearish — setup reduced")
+                result.score *= 0.6
+                if abs(result.score) < 0.25:
+                    result.setup = "waiting"
+            elif setup == "bearish" and ht == "bullish":
+                result.conflicts.append(f"Higher TF ({tf}) bullish — setup reduced")
+                result.score *= 0.6
+                if abs(result.score) < 0.25:
+                    result.setup = "waiting"
+
+    # Spot: bearish is informational only (no short plan)
+    if result.setup not in ("bullish", "bearish") or (market == "spot" and result.setup == "bearish"):
+        result.entry = None
+        result.stop_loss = None
+        result.take_profit_1 = None
+        result.take_profit_2 = None
+        result.take_profit_3 = None
+        result.risk_reward = None
+        result.bias = "NONE"
+        if market == "spot" and result.setup == "bearish":
+            result.explanation += " Spot does not support short positions; bearish bias is informational only."
+
+    if market == "futures" and include_futures_meta:
         try:
-            # best-effort; ignore if geo-blocked
-            pass
+            fr = await binance_public.get_funding_rate(pair)
+            result.funding_rate = fr.get("last_funding_rate")
         except Exception:
             pass
+        try:
+            oi = await binance_public.get_open_interest(pair)
+            result.open_interest = oi.get("open_interest")
+        except Exception:
+            pass
+
+    if market != "forex":
+        try:
+            t = await binance_public.get_ticker_24h(pair, market=market)  # type: ignore[arg-type]
+            if isinstance(t, dict):
+                result.change_24h_pct = t.get("price_change_pct")
+                result.volume_24h_quote = t.get("quote_volume")
+        except Exception:
+            pass
+    else:
+        if len(closes) >= 24 and closes[-24]:
+            result.change_24h_pct = round((closes[-1] / closes[-24] - 1) * 100, 4)
 
     return result
 
@@ -316,62 +361,79 @@ class ScannerEngine:
         max_pairs: int | None = None,
         min_quote_volume: float = 500_000,
     ) -> dict[str, Any]:
+        # Forex majors (Yahoo Finance)
         if market == "forex":
             pairs = [p["symbol"] for p in forex_public.list_pairs()]
-            results = []
-            for sym in pairs[: max_pairs or 20]:
+            cap = max_pairs or len(pairs)
+            pairs = pairs[:cap]
+
+            async def _fx(sym: str) -> ScannerResult | None:
                 try:
-                    r = await self.get_cached_or_analyze(sym, market="forex", interval=interval)
-                    results.append(r)
-                except Exception:
-                    continue
+                    return await self.get_cached_or_analyze(sym, market="forex", interval=interval)
+                except Exception as exc:
+                    logger.warning("Forex scan skip %s: %s", sym, exc)
+                    return None
+
+            batch = await asyncio.gather(*[_fx(s) for s in pairs])
+            results = [r for r in batch if r is not None]
             bullish = sorted([r for r in results if r.setup == "bullish"], key=lambda x: x.score, reverse=True)
             bearish = sorted([r for r in results if r.setup == "bearish"], key=lambda x: x.score)
-            return {
+            payload = {
                 "status": "ok",
                 "market": "forex",
                 "interval": interval,
                 "scanned": len(results),
+                "eligible_cap": cap,
+                "duration_sec": 0,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
                 "bullish": [r.to_dict() for r in bullish],
                 "bearish": [r.to_dict() for r in bearish],
-                "waiting": [r.to_dict() for r in results if r.setup == "waiting"],
-                "neutral": [r.to_dict() for r in results if r.setup == "neutral"],
+                "waiting": [r.to_dict() for r in results if r.setup == "waiting"][:20],
+                "neutral": [r.to_dict() for r in results if r.setup == "neutral"][:20],
                 "high_volume": [],
                 "high_volatility": sorted(
                     [r for r in results if r.atr_pct], key=lambda x: x.atr_pct or 0, reverse=True
                 )[:10],
-                "trending": sorted(results, key=lambda x: abs(x.score), reverse=True)[:10],
-                "disclaimer": "Forex research via Yahoo Finance. Scores are technical consensus only — not profit probability.",
+                "trending": sorted(results, key=lambda x: abs(x.change_24h_pct or 0), reverse=True)[:10],
+                "disclaimer": (
+                    "Forex research via Yahoo Finance public data. "
+                    "Scores are technical consensus only — not profit probability. Research only."
+                ),
             }
+            self._last_rankings = payload
+            return payload
+
         if self._scanning:
-            return self._last_rankings or {"status": "busy", "message": "Scan already running"}
+            return self._last_rankings or {"status": "busy", "message": "Scan already in progress", "market": market}
 
         self._scanning = True
         started = time.time()
         try:
             info = await binance_public.get_exchange_info(market)  # type: ignore[arg-type]
-            symbols = info.get("symbols") or []
-            eligible = [s.get("symbol") for s in symbols if s.get("symbol")]
+            symbols = [s["symbol"] for s in (info.get("symbols") or []) if s.get("symbol")]
+            tickers = await binance_public.get_ticker_24h(None, market=market)  # type: ignore[arg-type]
+            vol_map: dict[str, float] = {}
+            change_map: dict[str, float] = {}
+            if isinstance(tickers, list):
+                for t in tickers:
+                    sym = t.get("symbol")
+                    if not sym:
+                        continue
+                    vol_map[sym] = float(t.get("quote_volume") or 0)
+                    change_map[sym] = float(t.get("price_change_pct") or 0)
+
+            eligible = [s for s in symbols if vol_map.get(s, 0) >= min_quote_volume]
+            eligible.sort(key=lambda s: vol_map.get(s, 0), reverse=True)
             cap = max_pairs or settings.scanner_max_pairs
             eligible = eligible[:cap]
 
-            change_map: dict[str, float] = {}
-            try:
-                tickers = await binance_public.get_all_tickers_24h(market)  # type: ignore[arg-type]
-                for t in tickers or []:
-                    sym = t.get("symbol")
-                    if sym:
-                        try:
-                            change_map[sym] = float(t.get("priceChangePercent") or 0)
-                        except (TypeError, ValueError):
-                            pass
-            except Exception:
-                pass
-
             async def _one(sym: str) -> ScannerResult | None:
                 try:
-                    r = await analyze_pair(sym, market=market, interval=interval, multi_tf=False)
+                    r = await analyze_pair(
+                        sym, market=market, interval=interval, multi_tf=False, include_futures_meta=False
+                    )
                     r.change_24h_pct = change_map.get(sym)
+                    r.volume_24h_quote = vol_map.get(sym)
                     async with self._lock:
                         self._cache[self._key(sym, market, interval)] = (time.time(), r)
                     return r
