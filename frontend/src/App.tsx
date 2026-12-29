@@ -11,8 +11,12 @@ import {
 } from "./api";
 import TradingChart from "./components/TradingChart";
 
-function money(value: number | null | undefined): string {
+function money(value: number | null | undefined, forex = false): string {
   if (value == null) return "-";
+  if (forex) {
+    const digits = value >= 100 ? 3 : value >= 10 ? 4 : 5;
+    return value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  }
   return value.toLocaleString("en-US", {
     style: "currency", currency: "USD",
     maximumFractionDigits: value < 1 ? 6 : 2,
@@ -75,6 +79,8 @@ export default function App() {
   const [agentLoading, setAgentLoading] = useState(false);
   const [agentError, setAgentError] = useState<string | null>(null);
   const [agentRun, setAgentRun] = useState<AgentRunResponse | null>(null);
+  const [livePrice, setLivePrice] = useState<number | null>(null);
+  const FOREX_MAJORS = ["EURUSD","GBPUSD","USDJPY","AUDUSD","USDCAD","USDCHF","NZDUSD","EURJPY","GBPJPY","EURGBP","AUDJPY","EURAUD","EURCHF","GBPAUD","XAUUSD","XAGUSD"] as const;
 
   useEffect(() => {
     let alive = true;
@@ -125,6 +131,8 @@ export default function App() {
       setAnalysis(aRes);
       setSelectedSymbol(symbol);
       setPairQuery(symbol);
+      const list = cRes.candles || [];
+      if (list.length && list[list.length - 1]?.close != null) setLivePrice(Number(list[list.length - 1].close));
     } catch (e) {
       setAnalysisError(e instanceof Error ? e.message : "Analysis failed");
       setAnalysis(null);
@@ -145,17 +153,24 @@ export default function App() {
     return () => { active = false; window.clearTimeout(timer); };
   }, [marketType, pairQuery]);
 
+  // Live candles every 5s — last close drives the live price display
   useEffect(() => {
     let active = true;
     let busy = false;
     let lastAnalysisAt = 0;
-    const timer = window.setInterval(async () => {
-      if (busy) return;
+    const tick = async () => {
+      if (busy || !active) return;
       busy = true;
       try {
         const latest = await fetchCandles(selectedSymbol, interval, 200, marketType);
-        if (active) setCandles(latest.candles || []);
-        if (Date.now() - lastAnalysisAt >= 60_000) {
+        if (!active) return;
+        const list = latest.candles || [];
+        setCandles(list);
+        if (list.length) {
+          const last = list[list.length - 1];
+          if (last?.close != null && Number.isFinite(Number(last.close))) setLivePrice(Number(last.close));
+        }
+        if (Date.now() - lastAnalysisAt >= 45_000) {
           const updated = await fetchScannerAnalyze(selectedSymbol, marketType, interval, true);
           if (active) setAnalysis(updated);
           lastAnalysisAt = Date.now();
@@ -163,7 +178,9 @@ export default function App() {
       } catch (error) {
         if (active) setAnalysisError(error instanceof Error ? error.message : "Chart refresh failed");
       } finally { busy = false; }
-    }, 15_000);
+    };
+    void tick();
+    const timer = window.setInterval(tick, 5_000);
     return () => { active = false; window.clearInterval(timer); };
   }, [selectedSymbol, marketType, interval]);
 
@@ -180,7 +197,7 @@ export default function App() {
   const loadRankings = async (force = false) => {
     setScanLoading(true);
     try {
-      const data = force ? await runScan(marketType, interval, 200) : await fetchRankings(marketType, interval);
+      const data = force ? await runScan(marketType, interval, 30) : await fetchRankings(marketType, interval);
       setRankings(data);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Scan failed";
@@ -204,7 +221,6 @@ export default function App() {
     });
   }, [snapshot.assets, query, sort]);
 
-  const topSymbols = useMemo(() => (snapshot.assets ?? []).slice(0, 12).map((a) => a.symbol).filter(Boolean), [snapshot.assets]);
   const gainers = (snapshot.assets ?? []).filter((a) => (a.change_24h_pct ?? 0) > 0).length;
   const losers = (snapshot.assets ?? []).filter((a) => (a.change_24h_pct ?? 0) < 0).length;
   const updated = snapshot.updated_at ? new Date(snapshot.updated_at).toLocaleTimeString() : "Waiting";
@@ -282,7 +298,7 @@ export default function App() {
         <div className="panel-heading">
           <div>
             <div className="eyebrow"><CandlestickChart size={14} /> CHART & LEVELS</div>
-            <h2>{selectedSymbol} · {marketType} · {interval}</h2>
+            <h2>{selectedSymbol} · {marketType} · {interval}{livePrice != null ? ` · ${money(livePrice, marketType === "forex")}` : ""}</h2>
           </div>
           <div className="tf-row">
             <input aria-label="Trading pair" list="pair-options" value={pairQuery}
@@ -295,6 +311,27 @@ export default function App() {
             {TIMEFRAMES.map((tf) => <button key={tf} type="button" className={interval === tf ? "active" : ""} onClick={() => setIntervalTf(tf)}>{tf}</button>)}
           </div>
         </div>
+        {marketType === "forex" ? (
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "0 22px 12px" }}>
+            {FOREX_MAJORS.map((p) => (
+              <button
+                key={p}
+                type="button"
+                className={selectedSymbol === p ? "active" : ""}
+                style={{ fontSize: 12, padding: "4px 8px" }}
+                onClick={() => void loadChartAndAnalysis(p, "forex", interval)}
+              >
+                {p}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {livePrice != null ? (
+          <div style={{ padding: "0 22px 8px", fontSize: 13, color: "#9aa4b2" }}>
+            Live price: <strong style={{ color: "#e4eaf2" }}>{money(livePrice, marketType === "forex")}</strong>
+            <span style={{ marginLeft: 8, fontSize: 11 }}>(updates every 5s)</span>
+          </div>
+        ) : null}
         {analysisError ? <div className="error-banner"><AlertTriangle size={16} />{analysisError}</div> : null}
         {pairsError ? <div className="error-banner"><AlertTriangle size={16} />{pairsError}</div> : null}
         <div className="workspace" style={{ padding: "0 22px 18px" }}>
@@ -310,26 +347,27 @@ export default function App() {
                   <div><small>SETUP</small><strong className={setupClass(analysis.setup)}>{analysis.setup.toUpperCase()}</strong></div>
                   <div><small>SCORE (not P(profit))</small><strong>{analysis.score?.toFixed(3)}</strong></div>
                   <div><small>TREND</small><strong>{analysis.trend}</strong></div>
-                  <div><small>PRICE</small><strong>{money(analysis.price)}</strong></div>
+                  <div><small>PRICE</small><strong>{money(analysis.price, marketType === "forex")}</strong></div>
                   <div><small>RSI</small><strong>{analysis.rsi?.toFixed(1) ?? "—"}</strong></div>
                   <div><small>ADX</small><strong>{analysis.adx?.toFixed(1) ?? "—"}</strong></div>
                 </div>
-                {((analysis.setup === "bullish" && analysis.bias === "LONG") || (analysis.setup === "bearish" && (marketType === "futures" || marketType === "forex") && analysis.bias === "SHORT")) && analysis.entry != null ? (
+                {analysis.entry != null && !(marketType === "spot" && analysis.setup === "bearish") ? (
                   <ul className="level-list">
-                    <li><span>Entry</span><b>{money(analysis.entry)}</b></li>
-                    <li><span>Stop loss</span><b className="sig-sell">{money(analysis.stop_loss)}</b></li>
-                    <li><span>TP1</span><b className="sig-buy">{money(analysis.take_profit_1)}</b></li>
-                    <li><span>TP2</span><b className="sig-buy">{money(analysis.take_profit_2)}</b></li>
-                    <li><span>TP3</span><b className="sig-buy">{money(analysis.take_profit_3)}</b></li>
+                    <li><span>Live</span><b>{money(livePrice ?? analysis.price, marketType === "forex")}</b></li>
+                    <li><span>Entry</span><b>{money(analysis.entry, marketType === "forex")}</b></li>
+                    <li><span>Stop loss</span><b className="sig-sell">{money(analysis.stop_loss, marketType === "forex")}</b></li>
+                    <li><span>TP1</span><b className="sig-buy">{money(analysis.take_profit_1, marketType === "forex")}</b></li>
+                    <li><span>TP2</span><b className="sig-buy">{money(analysis.take_profit_2, marketType === "forex")}</b></li>
+                    <li><span>TP3</span><b className="sig-buy">{money(analysis.take_profit_3, marketType === "forex")}</b></li>
                     <li><span>R:R</span><b>{analysis.risk_reward ?? "—"}</b></li>
-                    <li><span>Support</span><b>{money(analysis.support)}</b></li>
-                    <li><span>Resistance</span><b>{money(analysis.resistance)}</b></li>
+                    <li><span>Support</span><b>{money(analysis.support, marketType === "forex")}</b></li>
+                    <li><span>Resistance</span><b>{money(analysis.resistance, marketType === "forex")}</b></li>
                     {marketType === "futures" && analysis.funding_rate != null ? (
                       <li><span>Funding</span><b>{(analysis.funding_rate * 100).toFixed(4)}%</b></li>
                     ) : null}
                   </ul>
                 ) : (
-                  <div className="no-trade">{marketType === "spot" && analysis.setup === "bearish" ? "BEARISH MARKET — Spot shorting is unsupported; no short trade plan is shown." : "NO TRADE — conditions unclear, conflicting, or no valid levels. When a plan is active, use the ENTRY / SL / TP lines drawn on the chart."}</div>
+                  <div className="no-trade">{marketType === "spot" && analysis.setup === "bearish" ? "BEARISH MARKET — Spot shorting is unsupported; no short trade plan is shown." : "NO TRADE — conditions unclear, conflicting, or no valid levels."}</div>
                 )}
                 <p style={{ fontSize: 11, color: "#8b99ad", marginTop: 12, lineHeight: 1.5 }}>{analysis.explanation}</p>
                 {analysis.confirmation?.length ? <p style={{ fontSize: 11, color: "#62d9a8" }}>Evidence: {analysis.confirmation.slice(0, 4).join(" · ")}</p> : null}
@@ -356,23 +394,23 @@ export default function App() {
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, padding: "0 22px 18px" }}>
           <div className="rank-section">
             <h3 className="setup-bullish">Bullish</h3>
-            {(rankings?.bullish || []).slice(0, 8).map((r) => (
+            {(rankings?.bullish || []).slice(0, 10).map((r) => (
               <button key={r.symbol + "b"} type="button" className="rank-row" onClick={() => selectFromRank(r)}>
                 <span>{r.symbol}</span>
                 <span className="setup-bullish">{r.score?.toFixed(2)}</span>
               </button>
             ))}
-            {!rankings?.bullish?.length ? <div className="empty">No bullish setups</div> : null}
+            {!rankings?.bullish?.length ? <div className="empty">No bullish setups — press Rescan</div> : null}
           </div>
           <div className="rank-section">
             <h3 className="setup-bearish">Bearish</h3>
-            {(rankings?.bearish || []).slice(0, 8).map((r) => (
+            {(rankings?.bearish || []).slice(0, 10).map((r) => (
               <button key={r.symbol + "s"} type="button" className="rank-row" onClick={() => selectFromRank(r)}>
                 <span>{r.symbol}</span>
                 <span className="setup-bearish">{r.score?.toFixed(2)}</span>
               </button>
             ))}
-            {!rankings?.bearish?.length ? <div className="empty">No bearish setups</div> : null}
+            {!rankings?.bearish?.length ? <div className="empty">No bearish setups — press Rescan</div> : null}
           </div>
         </div>
       </section>
