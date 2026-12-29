@@ -19,7 +19,7 @@ async def get_assets():
             snap = await market_data_service.snapshot()
         except MarketDataError as exc:
             if snap["count"] == 0:
-                raise HTTPException(status_code=503, detail=str(exc)) from exp
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
             snap = await market_data_service.snapshot()
     return snap
 
@@ -201,7 +201,7 @@ async def exchange_info(
 ):
     """Public symbol filters (tick/step/min notional) to help manual order sizing."""
     if not settings.binance_enabled:
-        raise HTTPException(status_code=503, detail="Binance public adapter disabled")
+        raise HTTPException(status_code=400, detail="market must be spot or futures")
     if market not in ("spot", "futures"):
         raise HTTPException(status_code=400, detail="market must be spot or futures")
     try:
