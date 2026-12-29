@@ -272,24 +272,7 @@ async def analyze_pair(
                 mtf[tf] = {"error": str(exc)}
         result.multi_tf = mtf
 
-        # Higher-TF confirmation soft adjust
-        for tf, info in mtf.items():
-            if not isinstance(info, dict) or "trend" not in info:
-                continue
-            ht = info.get("trend")
-            if setup == "bullish" and ht == "bearish":
-                result.conflicts.append(f"Higher TF ({tf}) bearish — setup reduced")
-                result.score *= 0.6
-                if abs(result.score) < 0.25:
-                    result.setup = "waiting"
-            elif setup == "bearish" and ht == "bullish":
-                result.conflicts.append(f"Higher TF ({tf}) bullish — setup reduced")
-                result.score *= 0.6
-                if abs(result.score) < 0.25:
-                    result.setup = "waiting"
-
-    # Spot: bearish is informational only (no short plan)
-    if result.setup not in ("bullish", "bearish") or (market == "spot" and result.setup == "bearish"):
+    if market == "spot" and result.setup == "bearish":
         result.entry = None
         result.stop_loss = None
         result.take_profit_1 = None
@@ -297,8 +280,16 @@ async def analyze_pair(
         result.take_profit_3 = None
         result.risk_reward = None
         result.bias = "NONE"
-        if market == "spot" and result.setup == "bearish":
-            result.explanation += " Spot does not support short positions; bearish bias is informational only."
+        result.explanation += " Spot does not support short positions; bearish bias is informational only."
+    elif result.setup not in ("bullish", "bearish"):
+        if result.entry is None and price and result.atr:
+            result.entry = price
+            result.stop_loss = round(price - result.atr * 1.5, 8)
+            result.take_profit_1 = round(price + result.atr * 1.5, 8)
+            result.take_profit_2 = round(price + result.atr * 2.5, 8)
+            result.take_profit_3 = round(price + result.atr * 3.5, 8)
+            result.bias = "NONE"
+            result.explanation += " Neutral setup — levels shown as ATR reference only, not a trade signal."
 
     if market == "futures" and include_futures_meta:
         try:
@@ -361,19 +352,24 @@ class ScannerEngine:
         max_pairs: int | None = None,
         min_quote_volume: float = 500_000,
     ) -> dict[str, Any]:
-        # Forex majors (Yahoo Finance)
+        """Scan top liquid pairs. Capped + concurrency-limited for Vercel timeouts."""
+        cap = min(max_pairs or 30, 40)
+
         if market == "forex":
-            pairs = [p["symbol"] for p in forex_public.list_pairs()]
-            cap = max_pairs or len(pairs)
-            pairs = pairs[:cap]
+            pairs = [p["symbol"] for p in forex_public.list_pairs()][:cap]
+            sem = asyncio.Semaphore(6)
 
             async def _fx(sym: str) -> ScannerResult | None:
-                try:
-                    return await self.get_cached_or_analyze(sym, market="forex", interval=interval)
-                except Exception as exc:
-                    logger.warning("Forex scan skip %s: %s", sym, exc)
-                    return None
+                async with sem:
+                    try:
+                        return await analyze_pair(
+                            sym, market="forex", interval=interval, multi_tf=False, include_futures_meta=False
+                        )
+                    except Exception as exc:
+                        logger.warning("Forex scan skip %s: %s", sym, exc)
+                        return None
 
+            started = time.time()
             batch = await asyncio.gather(*[_fx(s) for s in pairs])
             results = [r for r in batch if r is not None]
             bullish = sorted([r for r in results if r.setup == "bullish"], key=lambda x: x.score, reverse=True)
@@ -384,7 +380,7 @@ class ScannerEngine:
                 "interval": interval,
                 "scanned": len(results),
                 "eligible_cap": cap,
-                "duration_sec": 0,
+                "duration_sec": round(time.time() - started, 2),
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 "bullish": [r.to_dict() for r in bullish],
                 "bearish": [r.to_dict() for r in bearish],
@@ -395,9 +391,9 @@ class ScannerEngine:
                     [r for r in results if r.atr_pct], key=lambda x: x.atr_pct or 0, reverse=True
                 )[:10],
                 "trending": sorted(results, key=lambda x: abs(x.change_24h_pct or 0), reverse=True)[:10],
+                "all": [r.to_dict() for r in sorted(results, key=lambda x: abs(x.score), reverse=True)],
                 "disclaimer": (
-                    "Forex research via Yahoo Finance public data. "
-                    "Scores are technical consensus only — not profit probability. Research only."
+                    "Forex research via Yahoo Finance. Scores are technical consensus only — not profit probability."
                 ),
             }
             self._last_rankings = payload
@@ -423,23 +419,28 @@ class ScannerEngine:
                     change_map[sym] = float(t.get("price_change_pct") or 0)
 
             eligible = [s for s in symbols if vol_map.get(s, 0) >= min_quote_volume]
-            eligible.sort(key=lambda s: vol_map.get(s, 0), reverse=True)
-            cap = max_pairs or settings.scanner_max_pairs
+            if len(eligible) < 10:
+                eligible = sorted(symbols, key=lambda s: vol_map.get(s, 0), reverse=True)
+            else:
+                eligible.sort(key=lambda s: vol_map.get(s, 0), reverse=True)
             eligible = eligible[:cap]
 
+            sem = asyncio.Semaphore(8)
+
             async def _one(sym: str) -> ScannerResult | None:
-                try:
-                    r = await analyze_pair(
-                        sym, market=market, interval=interval, multi_tf=False, include_futures_meta=False
-                    )
-                    r.change_24h_pct = change_map.get(sym)
-                    r.volume_24h_quote = vol_map.get(sym)
-                    async with self._lock:
-                        self._cache[self._key(sym, market, interval)] = (time.time(), r)
-                    return r
-                except Exception as exc:
-                    logger.debug("Scan skip %s: %s", sym, exc)
-                    return None
+                async with sem:
+                    try:
+                        r = await analyze_pair(
+                            sym, market=market, interval=interval, multi_tf=False, include_futures_meta=False
+                        )
+                        r.change_24h_pct = change_map.get(sym, r.change_24h_pct)
+                        r.volume_24h_quote = vol_map.get(sym, r.volume_24h_quote)
+                        async with self._lock:
+                            self._cache[self._key(sym, market, interval)] = (time.time(), r)
+                        return r
+                    except Exception as exc:
+                        logger.debug("Scan skip %s: %s", sym, exp)
+                        return None
 
             batch = await asyncio.gather(*[_one(s) for s in eligible])
             results = [r for r in batch if r is not None]
@@ -475,6 +476,23 @@ class ScannerEngine:
             }
             self._last_rankings = payload
             return payload
+        except Exception as exc:
+            logger.exception("scan_universe failed")
+            return {
+                "status": "error",
+                "market": market,
+                "interval": interval,
+                "scanned": 0,
+                "bullish": [],
+                "bearish": [],
+                "waiting": [],
+                "neutral": [],
+                "high_volume": [],
+                "high_volatility": [],
+                "trending": [],
+                "message": str(exc),
+                "disclaimer": "Scan failed. Try Rescan or a shorter list.",
+            }
         finally:
             self._scanning = False
 
