@@ -1,4 +1,4 @@
-"""Agent registry and parallel execution helper."""
+"""Agent registry and hierarchical parallel execution helper."""
 
 from __future__ import annotations
 
@@ -17,6 +17,12 @@ from .liquidity_analyst import LiquidityAnalystAgent
 from .sentiment_analyst import SentimentAnalystAgent
 from .risk_analyst import RiskAnalystAgent
 from .journal_analyst import JournalAnalystAgent
+from .market_regime import MarketRegimeAgent
+from .mtf_confluence import MultiTimeframeConfluenceAgent
+from .order_flow import OrderFlowLiquidityAgent
+from .strategy_validation import StrategyValidationAgent
+from .news_fundamental import NewsFundamentalAgent
+from .chief_intelligence import ChiefMarketIntelligenceAgent
 
 logger = logging.getLogger("groktrade.agents")
 
@@ -31,6 +37,12 @@ AGENT_REGISTRY: dict[str, BaseAgent] = {
     "sentiment_analyst": SentimentAnalystAgent(),
     "risk_analyst": RiskAnalystAgent(),
     "journal_analyst": JournalAnalystAgent(),
+    "market_regime": MarketRegimeAgent(),
+    "mtf_confluence": MultiTimeframeConfluenceAgent(),
+    "order_flow": OrderFlowLiquidityAgent(),
+    "strategy_validation": StrategyValidationAgent(),
+    "news_fundamental": NewsFundamentalAgent(),
+    "chief_intelligence": ChiefMarketIntelligenceAgent(),
 }
 
 
@@ -50,12 +62,19 @@ def list_agents() -> list[dict[str, Any]]:
 
 
 async def run_all_agents(market_data: dict[str, Any], **kwargs: Any) -> list[AgentResult]:
-    """Execute all agents concurrently. Risk agent runs last for veto context."""
-    non_risk = [a for aid, a in AGENT_REGISTRY.items() if aid != "risk_analyst"]
+    """Hierarchical pipeline: specialists → chief → risk."""
+    orchestration_ids = {"risk_analyst", "chief_intelligence"}
+    specialists = [a for aid, a in AGENT_REGISTRY.items() if aid not in orchestration_ids]
+    chief = AGENT_REGISTRY.get("chief_intelligence")
     risk = AGENT_REGISTRY.get("risk_analyst")
 
-    tasks = [a.run(market_data, **kwargs) for a in non_risk]
-    results = list(await asyncio.gather(*tasks, return_exceptions=False))
+    tasks = [a.run(market_data, **kwargs) for a in specialists]
+    specialist_results = list(await asyncio.gather(*tasks, return_exceptions=False))
+    results: list[AgentResult] = list(specialist_results)
+
+    if chief:
+        chief_result = await chief.run(market_data, prior_results=specialist_results, **kwargs)
+        results.append(chief_result)
 
     if risk:
         risk_result = await risk.run(market_data, prior_results=results, **kwargs)
