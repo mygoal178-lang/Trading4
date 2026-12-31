@@ -75,11 +75,8 @@ async def run_agents(
     if asset is not None and settings.binance_enabled and market in ("spot", "futures"):
         try:
             sym = symbol or asset.get("symbol") or ""
-            if market == "futures" and not sym.upper().endswith("USDT"):
-                sym = f"{sym}USDT"
-            candles = await binance_public.get_klines(
-                sym, interval=interval, limit=200, futures=(market == "futures")
-            )
+            mkt = "futures" if market == "futures" else "spot"
+            candles = await binance_public.get_klines(sym, interval=interval, limit=200, market=mkt)
             closes = [c["close"] for c in candles]
             highs = [c["high"] for c in candles]
             lows = [c["low"] for c in candles]
@@ -106,26 +103,28 @@ async def run_agents(
                     "market": market,
                 }
             try:
-                depth = await binance_public.get_depth(sym, limit=20, futures=(market == "futures"))
+                depth = await binance_public.get_depth(sym, limit=20, market=mkt)
                 asset["order_book"] = depth
                 binance_meta["depth_spread_bps"] = depth.get("spread_bps")
             except Exception:
                 pass
             if market == "futures":
                 try:
-                    # Best-effort funding / OI if client supports it
-                    if hasattr(binance_public, "get_funding_rate"):
-                        fr = await binance_public.get_funding_rate(sym)
+                    fr = await binance_public.get_funding_rate(sym)
+                    if isinstance(fr, dict):
+                        asset["funding_rate"] = fr.get("fundingRate") or fr.get("lastFundingRate")
+                    else:
                         asset["funding_rate"] = fr
-                    if hasattr(binance_public, "get_open_interest"):
-                        oi = await binance_public.get_open_interest(sym)
+                    oi = await binance_public.get_open_interest(sym)
+                    if isinstance(oi, dict):
+                        asset["open_interest"] = oi.get("openInterest") or oi.get("oi")
+                    else:
                         asset["open_interest"] = oi
                 except Exception:
                     pass
         except Exception as exc:
             binance_meta = {"used": False, "error": str(exc)}
 
-    # Symbol/market guard: stamp expected identity into asset for agents
     if asset is not None:
         asset["_analysis_symbol"] = asset.get("symbol")
         asset["_analysis_market"] = market
