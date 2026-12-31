@@ -9,21 +9,19 @@ class Settings(BaseSettings):
     stale_data_seconds: int = 180
 
     # Binance public only (no keys).
-    # data-api.binance.vision is reachable from regions where api.binance.com returns HTTP 451.
     binance_api_base: str = "https://data-api.binance.vision"
     binance_futures_base: str = "https://fapi.binance.com"
     binance_enabled: bool = True
 
-    # FCS API (forex / multi-market REST + WebSocket)
-    # WebSocket key is separate from REST on some plans; both can use the same value if your account allows it.
-    fcs_api_key: str = "22pYxPL3fyfM4eT8hi1ITDgtafGga"
-    fcs_ws_key: str = "22pYxPL3fyfM4eT8hi1ITDgtafGga"
+    # FCS API — keys via environment only, never hardcode
+    fcs_api_key: str = ""
+    fcs_ws_key: str = ""
     fcs_rest_base: str = "https://api-v4.fcsapi.com"
     fcs_ws_url: str = "wss://ws-v4.fcsapi.com/ws"
-    fcs_enabled: bool = True
+    fcs_enabled: bool = False
 
     # Scanner
-    scanner_max_pairs: int = 200  # cap concurrent analysis for rate limits
+    scanner_max_pairs: int = 200
     scanner_cache_ttl_seconds: int = 120
     scanner_default_interval: str = "1h"
 
@@ -41,6 +39,12 @@ class Settings(BaseSettings):
     llm_model: str = ""
     llm_enabled: bool = False
     llm_budget_per_hour: int = 20
+    llm_timeout_seconds: float = 12.0
+    llm_max_retries: int = 2
+
+    # Optional news
+    news_provider: str = ""
+    news_api_key: str = ""
 
     # Paper trading
     paper_starting_balance: float = 1000.0
