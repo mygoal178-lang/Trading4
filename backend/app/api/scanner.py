@@ -45,8 +45,6 @@ async def list_pairs(
     if not settings.binance_enabled:
         raise HTTPException(503, "Binance disabled")
     try:
-        # Prefer ticker-derived list (lighter than full exchangeInfo ~18MB)
-        # Use the same market as requested (spot→spot, futures→futures)
         tick_market = "futures" if market == "futures" else "spot"
         tickers = await binance_public.get_ticker_24h(None, market=tick_market)  # type: ignore[arg-type]
         if not isinstance(tickers, list):
@@ -72,7 +70,7 @@ async def list_pairs(
             info = await binance_public.get_exchange_info(market)  # type: ignore[arg-type]
             symbols = info.get("symbols") or []
         except Exception as exc2:
-            raise HTTPException(502, f"Binance pairs unavailable: {exc2}") from exp2 if False else exc2
+            raise HTTPException(502, f"Binance pairs unavailable: {exc2}") from exc2
     if search:
         q = search.strip().upper()
         symbols = [s for s in symbols if q in (s.get("symbol") or "") or q in (s.get("base_asset") or "")]
