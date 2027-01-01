@@ -1,3 +1,4 @@
-from .engine import scanner_engine, analyze_pair, ScannerResult
+from .engine import ScannerResult, analyze_pair
+from .scan_ops import ScannerEngine, scanner_engine
 
-__all__ = ["scanner_engine", "analyze_pair", "ScannerResult"]
+__all__ = ["ScannerResult", "analyze_pair", "ScannerEngine", "scanner_engine"]
