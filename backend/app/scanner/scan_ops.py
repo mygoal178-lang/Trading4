@@ -10,7 +10,7 @@ from ..config import settings
 from ..core.exceptions import MarketDataError
 from ..market_data.binance_public import binance_public, to_binance_symbol, MarketType as BinanceMarketType
 from ..market_data.forex_public import forex_public, to_forex_symbol
-from .engine import analyze_pair
+from .analysis import analyze_pair
 
 logger = logging.getLogger("groktrade.scanner")
 
