@@ -68,3 +68,39 @@ class ScannerResult:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _classify_setup(trend, rsi_v, macd_h, adx_v, volume_ratio, price, vwap_v):
+    conf, conflicts, score = [], [], 0.0
+    direction = (trend or {}).get("direction") or "neutral"
+    strength = float((trend or {}).get("strength") or 0)
+    if direction == "up":
+        score += 0.25 + min(strength, 0.25); conf.append("Uptrend structure")
+    elif direction == "down":
+        score -= 0.25 + min(strength, 0.25); conf.append("Downtrend structure")
+    if rsi_v is not None:
+        if rsi_v >= 55: score += 0.12; conf.append(f"RSI supportive ({rsi_v:.1f})")
+        elif rsi_v <= 45: score -= 0.12; conf.append(f"RSI weak ({rsi_v:.1f})")
+        if rsi_v > 72: conflicts.append("RSI overbought"); score -= 0.08
+        if rsi_v < 28: conflicts.append("RSI oversold"); score += 0.05
+    if macd_h is not None:
+        if macd_h > 0: score += 0.1; conf.append("MACD histogram positive")
+        else: score -= 0.1; conf.append("MACD histogram negative")
+    if adx_v is not None and adx_v >= 22:
+        conf.append(f"ADX trend strength ({adx_v:.1f})")
+        score *= 1.08 if abs(score) > 0.1 else 1.0
+    if volume_ratio is not None and volume_ratio >= 1.3:
+        conf.append(f"Volume above average ({volume_ratio:.2f}x)"); score *= 1.05
+    elif volume_ratio is not None and volume_ratio < 0.7:
+        conflicts.append("Low volume")
+    if price is not None and vwap_v is not None:
+        if price > vwap_v: score += 0.05; conf.append("Price above VWAP")
+        else: score -= 0.05; conf.append("Price below VWAP")
+    score = max(-1.0, min(1.0, score))
+    if abs(score) < 0.12: setup = "neutral"
+    elif abs(score) < 0.22: setup = "waiting"
+    elif score >= 0.22: setup = "bullish"
+    else: setup = "bearish"
+    if adx_v is not None and adx_v < 16 and abs(score) > 0.15:
+        setup = "waiting"; conflicts.append("ADX too low for reliable directional setup")
+    return setup, round(score, 4), conf, conflicts
