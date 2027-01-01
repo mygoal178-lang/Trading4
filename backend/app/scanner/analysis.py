@@ -49,14 +49,24 @@ def _classify_setup(trend, rsi_v, macd_h, adx_v, volume_ratio, price, vwap_v):
     return setup, round(score, 4), conf, conflicts
 
 
-async def analyze_pair(symbol, *, market="spot", interval="1h", multi_tf=True, include_futures_meta=True):
+async def analyze_pair(
+    symbol,
+    *,
+    market="spot",
+    interval="1h",
+    multi_tf=True,
+    include_futures_meta=True,
+    candle_limit: int = 200,
+):
     pair = to_forex_symbol(symbol) if market == "forex" else to_binance_symbol(symbol)
     result = ScannerResult(symbol=pair, market=market, interval=interval)
+    # Universe scan uses a lower limit for speed/reliability; single-pair analysis keeps 200.
+    limit = max(80, min(int(candle_limit or 200), 500))
     try:
         if market == "forex":
-            candles = await forex_public.get_klines(pair, interval=interval, limit=200)
+            candles = await forex_public.get_klines(pair, interval=interval, limit=limit)
         else:
-            candles = await binance_public.get_klines(pair, interval=interval, limit=200, market=market)
+            candles = await binance_public.get_klines(pair, interval=interval, limit=limit, market=market)
     except Exception as exc:
         result.setup = "no_trade"; result.explanation = f"Failed to load candles: {exc}"; return result
     if len(candles) < 50:

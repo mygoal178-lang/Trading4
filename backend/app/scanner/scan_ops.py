@@ -65,7 +65,7 @@ class ScannerEngine:
             eligible.extend(extras[: max(0, cap - len(eligible))])
         return eligible[:cap], vol_map, change_map
 
-    async def scan_universe(self, market="spot", interval="1h", max_pairs=None, min_quote_volume=500_000):
+    async def scan_universe(self, market="spot", interval="1h", max_pairs=None, min_quote_volume=100_000):
         if market == "forex":
             pairs = [p["symbol"] for p in forex_public.list_pairs()][: min(max_pairs or 30, 40)]
             batch = await asyncio.gather(
@@ -101,17 +101,27 @@ class ScannerEngine:
         started = time.time()
         try:
             requested = int(max_pairs) if max_pairs is not None else settings.scanner_max_pairs
+            # Hard cap at settings.scanner_max_pairs (default 200)
             cap = max(5, min(requested, settings.scanner_max_pairs))
             min_vol = float(min_quote_volume) if min_quote_volume is not None else 100_000.0
             eligible, vol_map, change_map = await self._build_crypto_universe(market, min_vol, cap)
             if not eligible:
                 raise MarketDataError("No USDT pairs found from Binance public tickers")
-            sem = asyncio.Semaphore(24)
+            # Moderate concurrency: high enough for 200 pairs, low enough to avoid 429/418
+            sem = asyncio.Semaphore(16)
 
             async def _one(sym):
                 async with sem:
                     try:
-                        r = await analyze_pair(sym, market=market, interval=interval, multi_tf=False, include_futures_meta=False)
+                        # Fast path for universe scan: no multi-TF, no funding/OI, fewer candles
+                        r = await analyze_pair(
+                            sym,
+                            market=market,
+                            interval=interval,
+                            multi_tf=False,
+                            include_futures_meta=False,
+                            candle_limit=120,
+                        )
                         r.change_24h_pct = change_map.get(sym)
                         r.volume_24h_quote = vol_map.get(sym)
                         async with self._lock:
@@ -135,10 +145,12 @@ class ScannerEngine:
             message = None
             if not all_ok:
                 status = "error"
-                message = "All pairs failed to load candles"
+                message = "All pairs failed to load candles (rate limit or geo-block). Try Rescan or Forex."
             elif len(all_ok) < max(5, len(eligible) // 3):
                 status = "degraded"
-                message = f"Only {len(all_ok)}/{len(eligible)} pairs analyzed successfully"
+                message = f"Only {len(all_ok)}/{len(eligible)} pairs analyzed successfully (rate limits possible)"
+            elif hard_fail > 0:
+                message = f"Scanned {len(all_ok)}/{len(eligible)}; {hard_fail} hard failures (network/rate limit)"
             payload = {
                 "status": status, "market": market, "interval": interval, "scanned": len(all_ok),
                 "eligible_cap": cap, "attempted": len(eligible), "failed": hard_fail + len(soft_fail),
@@ -155,7 +167,7 @@ class ScannerEngine:
                 "high_volatility": [r.to_dict() for r in sorted([r for r in results if r.atr_pct], key=lambda x: x.atr_pct or 0, reverse=True)[:30]],
                 "trending": [r.to_dict() for r in sorted(results, key=lambda x: abs(x.change_24h_pct or 0), reverse=True)[:30]],
                 "message": message,
-                "disclaimer": "Scores are directional technical consensus, NOT probability of profit. Research only.",
+                "disclaimer": "Scores are directional technical consensus, NOT probability of profit. Research only. UI lists top setups; full scan count is Analyzed/attempted.",
             }
             self._last_rankings = payload
             return payload
@@ -166,6 +178,7 @@ class ScannerEngine:
                 msg = "Binance blocked this region (HTTP 451). Try Forex mode or host backend outside restricted regions."
             payload = {
                 "status": "error", "market": market, "interval": interval, "scanned": 0,
+                "attempted": 0, "eligible_cap": 0, "failed": 0,
                 "bullish": [], "bearish": [], "consider_long": [], "consider_short": [],
                 "waiting": [], "neutral": [], "high_volume": [], "high_volatility": [], "trending": [],
                 "message": msg, "disclaimer": "Scan failed. Try Rescan or switch to Forex.",
