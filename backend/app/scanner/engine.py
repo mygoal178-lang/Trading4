@@ -1,26 +1,13 @@
-"""Market scanner for Binance Spot & USDT-M Futures + Forex majors. Deterministic TA only."""
-
+"""Market scanner models. Pair analysis in analysis.py; universe scan in scan_ops.py."""
 from __future__ import annotations
 
-import asyncio
-import logging
-import time
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from typing import Any, Literal, Union
 
-from ..config import settings
-from ..core.exceptions import MarketDataError
-from ..indicators import (
-    atr, adx, bollinger_bands, macd, rsi,
-    swing_support_resistance, trend_direction, volume_sma, vwap,
-)
-from ..market_data.binance_public import binance_public, to_binance_symbol, MarketType as BinanceMarketType
-from ..market_data.forex_public import forex_public, to_forex_symbol
-from ..signal_engine.levels import build_trade_plan
+from ..market_data.binance_public import MarketType as BinanceMarketType
 
 MarketType = Union[BinanceMarketType, Literal["forex"]]
-logger = logging.getLogger("groktrade.scanner")
 SetupClass = Literal["bullish", "bearish", "neutral", "waiting", "invalidated", "no_trade"]
 
 
@@ -68,3 +55,7 @@ class ScannerResult:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+# Re-export analysis functions for backward compatibility
+from .analysis import analyze_pair, _classify_setup  # noqa: E402, F401
