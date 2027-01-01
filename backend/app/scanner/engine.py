@@ -55,7 +55,3 @@ class ScannerResult:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
-
-
-# Re-export analysis functions for backward compatibility
-from .analysis import analyze_pair, _classify_setup  # noqa: E402, F401
