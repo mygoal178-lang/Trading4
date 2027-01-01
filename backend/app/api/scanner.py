@@ -46,7 +46,9 @@ async def list_pairs(
         raise HTTPException(503, "Binance disabled")
     try:
         # Prefer ticker-derived list (lighter than full exchangeInfo ~18MB)
-        tickers = await binance_public.get_ticker_24h(None, market="spot" if market == "futures" else market)  # type: ignore[arg-type]
+        # Use the same market as requested (spot→spot, futures→futures)
+        tick_market = "futures" if market == "futures" else "spot"
+        tickers = await binance_public.get_ticker_24h(None, market=tick_market)  # type: ignore[arg-type]
         if not isinstance(tickers, list):
             raise MarketDataError("Unexpected ticker response")
         symbols = []
@@ -66,12 +68,11 @@ async def list_pairs(
             })
         symbols.sort(key=lambda s: float(s.get("quote_volume") or 0), reverse=True)
     except Exception as exc:
-        # Fallback to exchangeInfo
         try:
             info = await binance_public.get_exchange_info(market)  # type: ignore[arg-type]
             symbols = info.get("symbols") or []
         except Exception as exc2:
-            raise HTTPException(502, f"Binance pairs unavailable: {exc2}") from exc2
+            raise HTTPException(502, f"Binance pairs unavailable: {exc2}") from exp2 if False else exc2
     if search:
         q = search.strip().upper()
         symbols = [s for s in symbols if q in (s.get("symbol") or "") or q in (s.get("base_asset") or "")]
@@ -110,7 +111,7 @@ async def run_scan(
     market: str = Query("spot"),
     interval: str = Query("1h"),
     max_pairs: int = Query(200, ge=5, le=200),
-    min_quote_volume: float = Query(500_000, ge=0),
+    min_quote_volume: float = Query(100_000, ge=0, description="Min 24h quote volume (USDT). Lower = more pairs."),
 ):
     if market not in ("spot", "futures", "forex"):
         raise HTTPException(400, "market must be spot, futures, or forex")
@@ -122,7 +123,6 @@ async def run_scan(
             interval=interval, max_pairs=max_pairs, min_quote_volume=min_quote_volume,
         )
         if result.get("status") == "error":
-            # Still return body so frontend can show message; use 200 with status field
             return result
         return result
     except Exception as e:
@@ -141,7 +141,7 @@ async def rankings(market: str = Query("spot"), interval: str = Query("1h")):
             market=market,  # type: ignore[arg-type]
             interval=interval,
             max_pairs=settings.scanner_max_pairs if market != "forex" else 40,
-            min_quote_volume=500_000,
+            min_quote_volume=100_000,
         )
     except Exception as e:
         msg = str(e)
